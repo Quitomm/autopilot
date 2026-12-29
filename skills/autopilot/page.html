@@ -8,33 +8,17 @@
   /* Colour is a signal: blue is work, orange waits for the person or is being written,
      green is done, teal is a check, violet a fix, red a failure. After autopilot by Nick Vels (MIT). */
   :root{
-    --bg:#F2F2F4; --card:#fff; --inset:#F4F4F6; --soft:#EBEBEE; --line:rgba(0,0,0,.07); --line2:rgba(0,0,0,.11);
-    --tx:#111113; --tx2:#3A3A3C; --mut:#6B6B70; --quiet:#8E8E93;
-    --hero:#2F45E0; --hero-shadow:rgba(40,60,220,.55);
-    --done:#17864A; --done-soft:#E2F3E9; --done-tx:#126B3B;
-    --now:#FF6B35; --now-on:#1A0D06; --now-soft:#FFE9DF; --now-tx:#AD3D0E;
-    --rev:#0B7F8A; --rev-soft:#DDF2F4; --rev-tx:#08666F;
-    --fix:#7C3AED; --fix-soft:#EFE7FE; --fix-tx:#6427D0;
-    --bad:#DC2626; --bad-soft:#FDE6E6; --bad-tx:#B01C1C;
-    --idle:#D4D4D9; --logo-filter:none;
-    --sh:0 1px 2px rgba(0,0,0,.04),0 12px 30px -20px rgba(20,24,40,.2);
-    --sh-raised:0 1px 2px rgba(0,0,0,.035),0 16px 36px -24px rgba(20,24,40,.24);
-  }
-  @media (prefers-color-scheme:dark){
-    :root{
-      --bg:#17181B; --card:#222327; --inset:#2C2D32; --soft:#323338; --line:rgba(255,255,255,.08); --line2:rgba(255,255,255,.14);
-      --tx:#F2F2F3; --tx2:#C7C7CC; --mut:#A3A3AA; --quiet:#85858C;
-      --hero:#2639C2; --hero-shadow:rgba(0,0,0,.7);
-      --done:#1E9A56; --done-soft:#1C3527; --done-tx:#5BD68C;
-      --now-soft:#43271C; --now-tx:#FF8A5C;
-      --rev:#0E8A96; --rev-soft:#163538; --rev-tx:#6FD6E0;
-      --fix:#8B4DF5; --fix-soft:#2F2448; --fix-tx:#BFA2FF;
-      --bad:#E5383B; --bad-soft:#47201F; --bad-tx:#FF8B8B;
-      --idle:#4A4B51; --logo-filter:invert(1);
-      --sh:0 1px 0 rgba(255,255,255,.03) inset,0 12px 30px -20px rgba(0,0,0,.75);
-      --sh-raised:0 16px 36px -24px rgba(0,0,0,.8);
-      color-scheme:dark;
-    }
+    --bg:#17181B; --card:#222327; --inset:#2C2D32; --soft:#323338; --line:rgba(255,255,255,.08); --line2:rgba(255,255,255,.14);
+    --tx:#F2F2F3; --tx2:#C7C7CC; --mut:#A3A3AA; --quiet:#85858C;
+    --hero:#242B55;
+    --done:#1E9A56; --done-soft:#1C3527; --done-tx:#5BD68C;
+    --now:#FF6B35; --now-on:#1A0D06; --now-soft:#43271C; --now-tx:#FF8A5C;
+    --rev:#0E8A96; --rev-soft:#163538; --rev-tx:#6FD6E0;
+    --fix:#8B4DF5; --fix-soft:#2F2448; --fix-tx:#BFA2FF;
+    --bad:#E5383B; --bad-soft:#47201F; --bad-tx:#FF8B8B;
+    --idle:#4A4B51;
+    --sh:0 1px 0 rgba(255,255,255,.03) inset,0 12px 30px -20px rgba(0,0,0,.75);
+    color-scheme:dark;
   }
   *{box-sizing:border-box}
   [hidden]{display:none!important}
@@ -59,12 +43,11 @@
   #link{background:var(--now);color:var(--now-on);border-radius:18px;padding:14px 18px;font-weight:600;font-size:14.5px;line-height:1.45;margin-bottom:0}
   .lost{max-width:1320px;margin:0 auto;padding:16px 32px 0}
 
-  .hero{--h-tx:#fff;--h-mut:rgba(255,255,255,.82);--h-track:rgba(255,255,255,.24);
+  .hero{--h-tx:var(--tx);--h-mut:rgba(255,255,255,.68);--h-track:rgba(255,255,255,.12);
     border-radius:28px;padding:28px 30px 26px;display:flex;flex-direction:column;gap:28px;
-    background:var(--hero);color:var(--h-tx);box-shadow:0 30px 60px -32px var(--hero-shadow);min-width:0}
-  .hero.ask{background:#FF6B35;--h-tx:#1A0D06;--h-mut:rgba(26,13,6,.74);--h-track:rgba(26,13,6,.16);box-shadow:0 30px 60px -30px rgba(200,70,20,.6)}
-  .hero.won{background:#17864A;--h-track:rgba(255,255,255,.22);box-shadow:0 30px 60px -30px rgba(23,134,74,.6)}
-  .hero.bad{background:#C81E1E;--h-track:rgba(255,255,255,.22);box-shadow:0 30px 60px -30px rgba(200,30,30,.55)}
+    background:var(--hero);color:var(--h-tx);box-shadow:var(--sh);min-width:0}
+  .hero.ask{background:var(--now-soft)}
+  .hero.won{background:var(--done-soft)}
   .hero-top{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-end;gap:20px 40px}
   .hero-main{flex:1 1 420px;min-width:0}
   .state{display:inline-flex;align-items:center;gap:9px;font-size:14px;font-weight:700;margin-bottom:12px}
@@ -75,28 +58,23 @@
   .big b{display:block;font-size:58px;line-height:.95;font-weight:700;letter-spacing:-.045em}
   .big b small{font-size:24px;letter-spacing:-.02em;font-weight:600;margin-left:6px}
   .big>span{display:block;font-size:14px;color:var(--h-mut);margin-top:10px}
-  .hint{display:inline-flex;align-items:center;gap:10px;margin-top:18px;min-height:44px;padding:8px 18px;border-radius:22px;background:#1A0D06;color:#fff;font-size:15px;font-weight:600;line-height:1.35}
+  .hint{display:inline-flex;align-items:center;gap:10px;margin-top:18px;min-height:44px;padding:8px 18px;border-radius:22px;background:var(--now);color:var(--now-on);font-size:15px;font-weight:600;line-height:1.35}
   .track{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:5px}
   .seg{height:12px;border-radius:4px;background:var(--h-track);overflow:hidden}
   .seg i{display:block;height:100%;border-radius:4px}
-  .s-done .seg i{width:100%;background:#21A35B}
-  .hero.won .s-done .seg i,.hero.bad .s-done .seg i{background:#fff}
-  .hero.ask .s-done .seg i{background:#1A0D06}
+  .s-done .seg i{width:100%;background:var(--done)}
   .s-now .seg i{background-color:var(--now)}
-  .hero.ask .s-now .seg i{background-color:#fff}
   .s-fail .seg i{width:100%;background:#fff}
   .s-skip .seg{background:repeating-linear-gradient(135deg,var(--h-track) 0 4px,transparent 4px 8px)}
   .s-name{display:block;margin-top:10px;font-size:13px;font-weight:600;line-height:1.3}
   .s-now .s-name,.s-fail .s-name{font-weight:750}
   .s-pend .s-name,.s-skip .s-name{color:var(--h-mut);font-weight:500}
   .s-time{display:block;margin-top:2px;font-size:12.5px;color:var(--h-mut)}
-  .live{width:9px;height:9px;border-radius:50%;background:var(--now);outline:2px solid rgba(255,255,255,.9);display:inline-block;flex:0 0 auto;animation:pulse 1.8s cubic-bezier(.16,1,.3,1) infinite}
-  .hero.ask .live{background:#1A0D06;outline:0}
+  .live{width:9px;height:9px;border-radius:50%;background:var(--now);display:inline-block;flex:0 0 auto;animation:pulse 1.8s cubic-bezier(.16,1,.3,1) infinite}
   @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(255,107,53,.6)}70%{box-shadow:0 0 0 9px rgba(255,107,53,0)}100%{box-shadow:0 0 0 0 rgba(255,107,53,0)}}
   .badge-ic{width:26px;height:26px;border-radius:50%;background:#fff;display:inline-flex;align-items:center;justify-content:center}
-  .hero.won .badge-ic{color:#17864A}.hero.bad .badge-ic{color:#C81E1E}.hero.ask .badge-ic{color:#C2410C}
+  .hero.won .badge-ic{background:var(--done);color:#fff}.hero.ask .badge-ic{background:var(--now);color:var(--now-on)}
   .stripes{background-image:linear-gradient(135deg,rgba(255,255,255,.28) 25%,transparent 25%,transparent 50%,rgba(255,255,255,.28) 50%,rgba(255,255,255,.28) 75%,transparent 75%,transparent);background-size:22px 22px;animation:stripes 1.1s linear infinite}
-  .hero.ask .stripes{background-image:linear-gradient(135deg,rgba(255,107,53,.5) 25%,transparent 25%,transparent 50%,rgba(255,107,53,.5) 50%,rgba(255,107,53,.5) 75%,transparent 75%,transparent)}
   @keyframes stripes{to{background-position:22px 0}}
 
   .f-done{background:var(--done);color:#fff}
@@ -113,8 +91,13 @@
   .tl-id.on{color:var(--tx)}
   .bar{height:42px;border-radius:12px;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:0 6px 0 15px;font-size:14.5px;font-weight:650;min-width:0}
   .bar .nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
-  .chipin{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:999px;background:rgba(255,255,255,.2);font-size:12.5px;font-weight:700;white-space:nowrap}
-  .f-now .chipin{background:rgba(26,13,6,.12)}
+  .bar.f-done{background-color:var(--done-soft);color:var(--done-tx)}
+  .bar.f-now{background-color:var(--now-soft);color:var(--now-tx)}
+  .bar.f-rev{background-color:var(--rev-soft);color:var(--rev-tx)}
+  .bar.f-fix{background-color:var(--fix-soft);color:var(--fix-tx)}
+  .bar.f-bad{background-color:var(--bad-soft);color:var(--bad-tx)}
+  .bar.stripes{background-image:linear-gradient(135deg,rgba(255,107,53,.12) 25%,transparent 25%,transparent 50%,rgba(255,107,53,.12) 50%,rgba(255,107,53,.12) 75%,transparent 75%,transparent)}
+  .chipin{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 10px;border-radius:999px;background:rgba(255,255,255,.08);font-size:12.5px;font-weight:700;white-space:nowrap}
   .f-wait .chipin{background:var(--inset);color:var(--mut)}
   .tl-time{font-size:13.5px;font-weight:650;text-align:right;color:var(--mut);white-space:nowrap}
   .tl-time.now{color:var(--now-tx)}.tl-time.fix{color:var(--fix-tx)}.tl-time.rev{color:var(--rev-tx)}.tl-time.bad{color:var(--bad-tx)}
@@ -163,7 +146,8 @@
   .p-rev{background:var(--rev-soft);color:var(--rev-tx)}
   .gi.rev{background:var(--rev);color:#fff}
   .tint{width:26px;height:26px;border-radius:8px;background:var(--now-soft);color:var(--now-tx);display:inline-flex;align-items:center;justify-content:center}
-  .opt{display:grid;grid-template-columns:28px minmax(0,1fr) auto;gap:12px;align-items:start;padding:12px;border-radius:16px;background:var(--inset);margin-bottom:8px}
+  .price{font-size:13px;font-weight:650;color:var(--tx2);margin-top:4px}
+  .opt{display:grid;grid-template-columns:28px minmax(0,1fr);gap:12px;align-items:start;padding:12px;border-radius:16px;background:var(--inset);margin-bottom:8px}
   .opt:last-child{margin-bottom:0}
   .opt+.btn-soft{margin-top:4px}
   .opt.on{background:var(--done-soft)}
@@ -363,7 +347,7 @@ function choice(S) {
   const variants = shown.map(v => {
     const n = V.indexOf(v) + 1, on = pick && pick.n === n;
     return `<div class="opt${on ? ' on' : ''}"><span class="opt-n">${on ? ic('check', 'xs') : n}</span><div><div class="gt">${esc(v.name)}</div><div class="gs">${esc(v.gist)}</div>${
-      on && pick.note ? `<div class="gs">«${esc(pick.note)}»</div>` : ''}</div><span class="gk">${esc(v.price)}</span></div>`;
+      on && pick.note ? `<div class="gs">«${esc(pick.note)}»</div>` : ''}${v.price ? `<div class="price">${esc(v.price)}</div>` : ''}</div></div>`;
   }).join('') + (pick && V.length > 1 ? `<button type="button" class="btn-soft" data-fold="variants">${UI.variants ? 'Свернуть' + ic('up') : `Что ещё было: ${V.length - 1}` + ic('chev')}</button>` : '');
   const tone = {yes: ['беру', 'p-done'], no: ['не нужно', 'p-mut'], later: ['потом', 'p-mut'], open: ['решать тебе', 'p-now']};
   const ideas = S.ideas.map(i => `<div class="req"><div><p>${esc(i.text)}</p>${i.price ? `<span class="why">${esc(i.price)}</span>` : ''}</div><span class="pill ${tone[i.status][1]}">${tone[i.status][0]}</span></div>`);
