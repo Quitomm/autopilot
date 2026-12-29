@@ -1,0 +1,15 @@
+# Check
+
+Everything here runs at once, in one message:
+
+- **Review.** A fresh agent with `prompts/reviewer.md`, the base, the head, one sentence on what the change is for.
+- **Acceptance.** A fresh agent with `prompts/acceptor.md`, the person's words verbatim (`status` prints them; leave out the refused and postponed) and how to run the result. No plan, no variants, no reasons.
+- **The live look.** You, when the change can be seen or felt only while running: open it and use it as the person would, on their sizes and data.
+
+`check review start`, `check accept start`, `check live start`, and `ok` or `bad` with a note as each ends.
+
+Then one round of fixes for all of it together: you, or one agent when the work was big. Judge each finding against the code first; a wrong one is dropped with a reason, a matter of taste is dropped. Run the touched tests again. Whoever found something serious looks once more at that place alone. A second serious round means the approach is wrong: tell the person.
+
+Small, low-risk normal work: review and acceptance may be one agent with both prompts.
+
+Done when each wish is `done`, or `need`, `later` or `no` with the person's reason, and the checks are green. What you could not check goes to `left`.

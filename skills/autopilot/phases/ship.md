@@ -1,0 +1,14 @@
+# Ship
+
+Go exactly as far as the person asked and the project allows. The project's CLAUDE.md names its gates; each one here applies where it exists.
+
+1. Commit, bring in the fresh main branch, run the touched tests once more, push. Reviews are over by now, so the project's CI runs once.
+2. Open the PR: what changes for the user, before and after with evidence (a picture, an output), what could go wrong on merge. `ship pr=<url> ci=run`.
+3. Watch CI with one background watcher that has a deadline. Red: read the log, fix, push. `ship ci=green`.
+4. **Merging needs the person's word for this PR.** `ship merge=wait`, `ask` with what the merge sets off, and end the turn. On their yes merge, `ship merge=done`.
+5. Where a merge deploys, see that it landed and works: `ship deploy=run`, then `done`.
+6. Remove the worktrees and branches of this run, after a look that nothing uncommitted is in them.
+
+`finish --result "what they can do now"`, one sentence in their words. Without a PR, finish after step 1 or wherever the person drew the line.
+
+The report in the chat, short: what they can do now and where to see it; what you decided for them; what stays open. The page holds the rest.
