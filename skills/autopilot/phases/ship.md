@@ -9,6 +9,6 @@ Go exactly as far as the person asked and the project allows. The project's CLAU
 5. Where a merge deploys, see that it landed and works: `ship deploy=run`, then `done`.
 6. Remove the worktrees and branches of this run, after a look that nothing uncommitted is in them.
 
-`finish --result "what they can do now"`, one sentence in their words. Without a PR, finish after step 1 or wherever the person drew the line.
+`finish --result "what they can do now"`, one sentence in their words. Where the person drew the line earlier, at a commit or a push, `stage ship`, do that step and finish there.
 
 The report in the chat, short: what they can do now and where to see it; what you decided for them; what stays open. The page holds the rest.

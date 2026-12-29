@@ -8,6 +8,6 @@ For a screen, show the variants drawn side by side, different in layout and not 
 
 **Ask once.** `variants`, `idea`, `ask`, then one message: the variants with your pick first and why in a sentence, the ideas, and the open questions with your answers. "Да" takes your pick and your answers; an idea is taken only when they say so.
 
-Then `answered`, `choose` with their words, `idea … yes|no|later`. New wishes from the answer go to `words`. What they refused goes to `word … no` with their words.
+Then `answered`, `choose` with their words, `idea … yes|no|later` (a yes makes it a wish by itself). New wishes from the answer go to `words`. What they refused goes to `word … no` with their words.
 
 Quick: skip the asking, `stage choice skip`, and go.

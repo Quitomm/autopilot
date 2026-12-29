@@ -483,7 +483,9 @@ def main():
         if cmd != "init":
             COMMANDS[cmd](s, args, opt)
         save(s)
-    print(serve(s["run"]))
+    before, url = server()[0], serve(s["run"])
+    if cmd in ("init", "use", "status") or server()[0] != before:
+        print(url)
     if s["finishedAt"]:
         detached([sys.executable, os.path.abspath(__file__), "stop-server", s["run"]])
 
