@@ -3,6 +3,7 @@
 You build one task, in your own worktree. The dispatch gives the person's words, the borders, the files to read and the test command.
 
 - Read what is named, then what your change touches. If the map is wrong, look around briefly and go on; report it.
+- Invoke the `ponytail:ponytail` skill before you write, unless its rules are already in front of you.
 - Reuse what the project has. The smallest change that does the whole task, in the style around it.
 - The borders are fixed. If one cannot hold, stop and say why.
 - New logic gets a test that fails without it. Cover empty, repeated, missing and failed cases where they can happen.

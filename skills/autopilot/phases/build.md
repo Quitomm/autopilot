@@ -2,6 +2,8 @@
 
 Work in a branch of its own worktree, cut from the fresh main branch; the person's checkout stays as it is. A new project has its first commit instead.
 
+Before the first line of code invoke the `ponytail:ponytail` skill, unless its rules are already in front of you: the cheapest place to remove code is before it is written.
+
 **Normal: you write.** `tasks` with two to five steps the person would recognise, so the page can show progress, then one after another: `task 01 start` … `task 01 done`, chained. New logic gets a test that fails without it. Run the tests of what you touched, and `tests 34/0`.
 
 **Big: builders write.**
