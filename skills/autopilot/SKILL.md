@@ -15,7 +15,7 @@ Look at the code the wish touches for a minute, then pick the size. The process 
 - **Normal**: one author can hold it. You write it yourself. Most features are this.
 - **Big**: several parts that can be built apart. Builder agents write them side by side.
 
-A bug whose cause is unknown starts with `phases/bug.md`.
+A bug whose cause is unknown starts with `phases/bug.md`. When the look of a screen is the point, read `phases/screen.md` before the choice.
 
 **Depth** is how much thinking comes before the choice. The person may name it; otherwise it is normal.
 
