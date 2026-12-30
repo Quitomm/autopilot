@@ -4,7 +4,7 @@
 
 Then both at once, in one message:
 
-- **Review.** A fresh agent with `prompts/reviewer.md`, the base, the head, one sentence on what the change is for. It makes two passes: does it break, then `ponytail:ponytail-review`. Big, deep or risky work (sign-in, money, permissions, data that can be lost, things running at once) gets two agents, one per pass: two pairs of eyes find more, and side by side they take no longer.
+- **Review.** A fresh agent with `prompts/reviewer.md`, the base, the head, one sentence on what the change is for. It makes two passes: does it break, then `ponytail:ponytail-review`. Risky work (sign-in, money, permissions, data that can be lost, things running at once) gets an agent per pass, big work an agent per part.
 - **Acceptance.** A fresh agent with `prompts/acceptor.md`, the person's words verbatim (`status` prints them; leave out the refused and postponed) and how to run the result. No plan, no variants, no reasons.
 
 `check live start`, then `check review start` and `check accept start`, and `ok` or `bad` with a note as each ends.

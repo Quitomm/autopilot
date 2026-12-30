@@ -8,8 +8,9 @@ Before the first line of code invoke the `ponytail:ponytail` skill, unless its r
 
 **Big: builders write.**
 1. `task 01 02 start`, and in the same message one agent per task with no open `after`, each in its own worktree (`isolation: "worktree"`). The dispatch: "Read `<this skill>/prompts/builder.md`", the task's wishes verbatim, `borders.md`, the files to read with line ranges, the test command, the branch to start from.
-2. While they work, do the parts only you can do, or wait. Their code is theirs.
-3. As one returns: merge its branch into yours, run its tests, `task 01 done`, start what it unblocked.
+   Whoever studied a part builds it (`SendMessage`): it knows the code already.
+2. The code is theirs. Yours is joining it, the live look and the person.
+3. As one returns: merge its branch into the one it ships with, run its tests, `task 01 done`, start what it unblocked.
 4. A builder that comes back stuck gets one answer or one better brief. Stuck again means the cut was wrong: change the task or do it yourself.
 
 Sign-in, money, permissions, keys, deletion and anything other parts stand on: have the task reviewed (`prompts/reviewer.md`) before others build on it, beside the next task.
