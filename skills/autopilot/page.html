@@ -405,10 +405,8 @@ function choice(S) {
 const KIND = {done: ['f-done', 'check', 'готово'], now: ['f-now stripes', 'pen', 'пишу'], review: ['f-rev', 'clock', 'проверка'],
   fix: ['f-fix', 'rotate', 'правлю'], failed: ['f-bad', 'x', 'не вышло'], wait: ['f-wait', 'hourglass', 'ждёт']};
 function build(S) {
-  // One part in each pull request: the releases above say it all.
-  const T = S.prs.length && S.prs.every(p => p.tasks.length === 1) ? S.tasks.filter(t => !S.prs.some(p => p.tasks.includes(t.id))) : S.tasks;
-  const done = T.filter(t => t.status === 'done').length;
-  return card('Ход работы', `${done} из ${T.length}`, T.map(t => {
+  const done = S.tasks.filter(t => t.status === 'done').length;
+  return card('Ход работы', `${done} из ${S.tasks.length}`, S.tasks.map(t => {
     const [bar, icon, label] = KIND[t.status], wait = t.after.filter(a => S.tasks.find(x => x.id === a).status !== 'done');
     return `<div class="tl"><span class="tl-id${t.status === 'wait' ? '' : ' on'}">${esc(t.id)}</span><div class="bar ${bar}" title="${esc(t.title)}"><span class="nm">${esc(t.title)}</span>
       <span class="chipin">${ic(icon, 'xs')}<span class="lbl">${t.status === 'wait' && wait.length ? 'после ' + wait.join(', ') : label}</span></span></div>
