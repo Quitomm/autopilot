@@ -182,6 +182,22 @@ class Run(unittest.TestCase):
         self.assertEqual(agent("a", "01 02 build", end), ["review", "done", "wait"])
         self.assertEqual(agent("d", "03 build: check the file", ask, step, end), ["review", "done", "review"])
 
+        cut = {"type": "system", "subtype": "compact_boundary"}
+        with open(root / "agent-r.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(cut, separators=(",", ":")) + "\n")
+        agent("r", "Study the code", step)
+        self.assertEqual(s["worn"], {})                       # once is no harm yet
+        with open(root / "agent-r.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(cut, separators=(",", ":")) + "\n")
+        agent("r", "Study the code", step)
+        self.assertEqual(s["worn"], {"r": ["Study the code", 2]})
+        ap.save(s)
+        hook = lambda: self.ap("hook", text=json.dumps({"session_id": "one", "hook_event_name": "PostToolUse"}))
+        self.assertIn("Study the code", hook())
+        self.assertEqual(hook(), "")                          # once for each time
+        agent("r", "Study the code", end)
+        self.assertEqual(s["worn"], {})
+
     def test_a_run_from_before_keeps_its_release(self):
         self.init()
         self.ap("tasks", text="01 | а | — |\n", ok=False)

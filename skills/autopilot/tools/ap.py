@@ -64,6 +64,7 @@ CHECKER = r"review|accept|check|critique|ревью|провер|приём"
 NOT_A_PERSON = r"\s*<(task-notification|side-sessions-event|ci-monitor-event|cross-session-message|system-reminder)"
 STOP_DELAY = 12
 QUIET_MIN = 20
+COMPACTED, WORN = b'"subtype":"compact_boundary"', 2
 
 
 def now():
@@ -95,7 +96,7 @@ A, EXCLUDE = home()
 
 def read(run):
     with open(os.path.join(A, run, "state.js"), encoding="utf-8") as f:
-        s = dict({"prs": [], "agents": {}, "busy": 0}, **json.loads(f.read().split("=", 1)[1]))
+        s = dict({"prs": [], "agents": {}, "busy": 0, "worn": {}}, **json.loads(f.read().split("=", 1)[1]))
     if s["ship"] and not s["prs"]:                   # written before the page knew several pull requests
         s["prs"] = [dict(whole(s), **s["ship"])]
     return s
@@ -297,7 +298,7 @@ def c_init(args, opt):
             "startedAt": t, "updatedAt": t, "finishedAt": None, "result": None, "asIs": None,
             "stages": {x: {"status": "wait"} for x in STAGES}, "now": None, "waiting": None, "waits": [],
             "beats": [t], "words": [], "variants": [], "chosen": None, "ideas": [], "tasks": [], "tests": None,
-            "checks": {}, "ship": {}, "prs": [], "agents": {}, "busy": 0, "need": [], "left": [], "log": [{"t": t, "k": "init"}]}
+            "checks": {}, "ship": {}, "prs": [], "agents": {}, "busy": 0, "worn": {}, "need": [], "left": [], "log": [{"t": t, "k": "init"}]}
 
 
 def c_words(s, args, opt):
@@ -550,21 +551,27 @@ def told(path):
 def follow(s, seen):
     """The parts move with their agents: "02 build" at work, "02 build" ended, "02 review" at work."""
     t, start = now(), dt.datetime.fromisoformat(s["startedAt"]).timestamp()
-    known, checked, busy = s["agents"], set(), 0
+    known, checked, busy, worn = s["agents"], set(), 0, {}
     for meta in glob.glob(os.path.join(CONFIG, "projects", "*", s["session"] or "-", "subagents", "agent-*.meta.json")):
         path = meta[:-len(".meta.json")] + ".jsonl"
         try:
             size, at = os.path.getsize(path), os.path.getmtime(path)
             if at < start:
                 continue
-            if seen.get(path, (None,))[0] != size:
+            was, *_, cut = seen.get(path, (0, 0))
+            if was != size:
+                with open(path, "rb") as f:          # up to hundreds of megabytes: only what is new
+                    f.seek(was)
+                    cut += sum(row.count(COMPACTED) for row in f)
                 with open(meta, encoding="utf-8") as f:
-                    seen[path] = size, json.load(f).get("description") or "", told(path)
+                    seen[path] = size, json.load(f).get("description") or "", told(path), cut
         except (OSError, ValueError):
             continue
-        _, title, (state, by) = seen[path]
+        _, title, (state, by), cut = seen[path]
         alive = state == "run" and time.time() - at < 1200
         busy += alive
+        if alive and cut >= WORN:
+            worn[os.path.basename(path)[6:-6]] = [title, cut]
         ids, role = [], ""
         for word in re.findall(r"\w+", title):
             if word not in [k["id"] for k in s["tasks"]]:
@@ -598,7 +605,7 @@ def follow(s, seen):
     for k in s["tasks"]:
         if k.get("checking", False) != (k["id"] in checked):
             k["checking"] = k["id"] in checked
-    s["busy"] = busy
+    s["busy"], s["worn"] = busy, worn
     if s["stages"]["build"]["status"] == "wait" and any(k["status"] in ("now", "review", "fix") for k in s["tasks"]):
         kept = {k: s[k] for k in ("updatedAt", "now")}
         s["updatedAt"] = t
@@ -702,7 +709,8 @@ COMMANDS = {k[2:]: v for k, v in globals().items() if k.startswith("c_") and k !
 
 def hook():
     """Told by the app of a tool call of the lead or of a message to it. What it said to the person goes on the
-    page; the person's answer ends the wait; a page quiet for long is brought up every QUIET_MIN."""
+    page; the person's answer ends the wait; a page quiet for long is brought up every QUIET_MIN, an agent that has
+    forgotten its beginning each time it does."""
     call = CALL
     mine = [s for s in runs() if s["session"] == call["session_id"] and not s["finishedAt"]]
     if not mine:
@@ -725,6 +733,17 @@ def hook():
                 if said.get("blocked") and said.get("ask"):
                     c_ask(s, [said["ask"]], {})
             return save(s)
+    def tell(text):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": call["hook_event_name"], "additionalContext": text}}))
+
+    mark = os.path.join(A, s["run"], "worn")
+    if s["worn"] and not prompt:
+        heard = json.loads(open(mark).read()) if os.path.exists(mark) else {}
+        fresh = ["\"%s\" (%s), %d times" % (title, name, n) for name, (title, n) in s["worn"].items() if n > heard.get(name, 0)]
+        if fresh:
+            replace(mark, json.dumps({**heard, **{name: n for name, (_, n) in s["worn"].items()}}))
+            return tell("Agents whose context has been summarized: %s. They no longer know their beginning. Give them nothing "
+                        "more: let each commit what works and write down what is open, and a fresh agent take the rest." % ", ".join(fresh))
     mark = os.path.join(A, s["run"], "reminded")
     quiet = min(since(s["updatedAt"]), time.time() - os.path.getmtime(mark) if os.path.exists(mark) else 1e9)
     if s["waiting"] or prompt or quiet < QUIET_MIN * 60:
@@ -735,7 +754,7 @@ def hook():
     text = ("Nothing was said to the autopilot page since %s. It shows stage: %s; tasks: %s; now: %s. Put right what is "
             "not true, and `say` where the work is, chained onto your next command." % (
                 s["updatedAt"][11:16], stage, tasks, s["now"] or "nothing"))
-    print(json.dumps({"hookSpecificOutput": {"hookEventName": call["hook_event_name"], "additionalContext": text}}))
+    tell(text)
 
 
 def main():

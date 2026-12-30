@@ -65,3 +65,5 @@ Much of it moves by itself: a part with its agent, when the agent's description 
 ## With agents
 
 Everything you read is paid for again at every later step, so agents do the wide reading, the long logs and diffs, the independent parts and the fresh-eyed checks, and you keep the wishes, the decisions and the reports. From a tool ask for the fields you need, not the whole listing. What one or two look-ups settle you do yourself. Hand over the prompt file's path and the facts, never your own conclusions to confirm. A builder or checker runs on opus, a lookup on a cheaper model.
+
+An agent gets one task and is over when that is done. The next task goes to a fresh one, with the branch and a page of what is known. An agent fed one order after another forgets its beginning, piles up its own mistakes, and you wait for it all day. Only the fixes of its own work go back to it.
