@@ -15,6 +15,8 @@ Look at the code the wish touches for a minute, then pick the size. The process 
 - **Normal**: one author can hold it. You write it yourself. Most features are this.
 - **Big**: several parts that can be built apart. Builder agents write them side by side.
 
+**Several wishes in one message** are several pieces of work under one page. Size each and give each its own depth: a mark such as "подумай" beside one belongs to that one. They run side by side, each at its own pace, and share one round of questions.
+
 A bug whose cause is unknown starts with `phases/bug.md`. When the look of a screen is the point, read `phases/screen.md` before the choice.
 
 **Depth** is how much thinking comes before the choice. The person may name it; otherwise it is normal.
@@ -54,4 +56,4 @@ After a compaction run `ap.py status`, then read the current stage's file. Nothi
 
 ## With agents
 
-An agent is worth it when it runs beside other work or must look with fresh eyes; otherwise do it yourself. Start independent ones in one message. Hand over the prompt file's path and the facts it needs, never your own conclusions to confirm. Ask for a short answer. A builder or checker runs on opus, a lookup on a cheaper model.
+Your context is the most expensive one: everything you read is paid for again at every later step, to the end of the work. So you keep the wishes, the decisions and the reports, and agents do the wide reading, the independent parts and the fresh-eyed checks. What one or two look-ups settle you do yourself. Start independent agents in one message, before any reading of your own that they do not need. Hand over the prompt file's path and the facts it needs, never your own conclusions to confirm. Ask for a short answer. A builder or checker runs on opus, a lookup on a cheaper model.
