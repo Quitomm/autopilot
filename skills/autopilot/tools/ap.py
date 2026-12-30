@@ -25,7 +25,8 @@
 
 By themselves: a task moves with the agent whose description begins with its number ("02 build: …", "02 review: …",
 "02 accept: …"); CI and merges come from GitHub, and a merge closes the tasks and wishes of its pull request; `say`
-comes from update_plan and wrap_up; `answered` from the person's message. A call of yours always stands over these.
+comes from update_plan and wrap_up; `answered` from the person's message; a pull request you open gets its strip, still
+without a name and tasks. A call of yours always stands over these.
 
 A run belongs to the session that opened it, so two sessions in one repository keep apart.
 Everything lives in .autopilot/ of the main checkout, which git does not see.
@@ -58,12 +59,12 @@ TASK = {"start": "now", "review": "review", "fix": "fix", "done": "done", "fail"
 CHECK = {"start": "now", "ok": "ok", "bad": "bad"}
 SHIP = {"ci": ("run", "green", "red"), "merge": ("wait", "done"), "deploy": ("run", "done", "bad", "none")}
 PASSED = ("SUCCESS", "SKIPPED", "NEUTRAL")
-WATCH_S, GITHUB_S, QUIET_END, FORGOTTEN = 15, 45, 3600, 24 * 3600
+WATCH_S, GITHUB_S, QUIET_END, FORGOTTEN = 15, 45, 12 * 3600, 24 * 3600
 CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
 CHECKER = r"review|accept|check|critique|ревью|провер|приём"
-NOT_A_PERSON = r"\s*<(task-notification|side-sessions-event|ci-monitor-event|cross-session-message|system-reminder)"
 STOP_DELAY = 12
-QUIET_MIN = 20
+QUIET_MIN, TURN_MIN = 20, 3
+NAMING, HELD_S = 120, 900
 COMPACTED, WORN = b'"subtype":"compact_boundary"', 2
 
 
@@ -325,7 +326,9 @@ def enter(s, sid):
     if st["status"] != "now":
         st.update(status="now", **{"from": st.get("from", t)})
         st.pop("to", None)
-        s["now"] = None
+        said = [e["t"] for e in s["log"] if e["k"] == "say"]
+        if not said or since(said[-1]) > 60:         # what was said just now is of this stage
+            s["now"] = None
         log(s, "stage", id=sid)
 
 
@@ -422,9 +425,9 @@ def c_prs(s, args, opt):
         c = [p.strip() for p in x.split("|")]
         if len(c) != 3 or not re.fullmatch(r"\w+", c[0]) or not c[2]:
             die('a pull request is "P1 | title | 01 02": ' + x)
-        fresh.append(dict(old.get(c[0], {}), id=c[0], title=c[1], tasks=c[2].split()))
+        fresh.append(dict(old.pop(c[0], {}), id=c[0], title=c[1], tasks=c[2].split(), auto=False))
     pick(s["tasks"], [i for p in fresh for i in p["tasks"]], "task")
-    s["prs"] = fresh
+    s["prs"] = fresh = fresh + [p for p in old.values() if p.get("auto")]
     lost = [t["id"] for t in s["tasks"] if not any(t["id"] in p["tasks"] for p in fresh)]
     if lost:
         print("! in no pull request: " + " ".join(lost))
@@ -465,6 +468,10 @@ def c_ship(s, args, opt):
         if k == "pr" and p.get("pr", v) != v:        # another one in its place starts afresh
             for old in ("ci", "checks", "merge", "mergeAt", "deploy", "deployAt", "lost"):
                 p.pop(old, None)
+        twin = [x for x in s["prs"] if k == "pr" and x is not p and x.get("auto") and x.get("pr") == v]
+        for x in twin:                               # the page had found it by itself
+            p.update({a: b for a, b in x.items() if a not in ("id", "title", "tasks", "auto")})
+            s["prs"].remove(x)
         shipped(s, p, k, v, s["updatedAt"])
 
 
@@ -615,6 +622,77 @@ def follow(s, seen):
         s["beats"].append(t)                         # agents at work are work: the clock goes on
 
 
+def listen(s, seen):
+    """What the lead tells the person and does in the chat, from its own transcript: its words, its question, the
+    person's answer, a pull request it opened, a step that does not end."""
+    floor = s.get("joinedAt", s["startedAt"])
+    for path in glob.glob(os.path.join(CONFIG, "projects", "*", (s["session"] or "-") + ".jsonl")):
+        got = seen.setdefault((path, s["run"]), {"at": 0, "msg": None, "open": {}, "creates": set(), "made": []})
+        with open(path, "rb") as f:                  # up to hundreds of megabytes: only what is new
+            f.seek(got["at"])
+            for row in f:
+                if not row.endswith(b"\n"):          # half written
+                    break
+                got["at"] += len(row)
+                if not re.search(rb'"type":"(user|assistant|queued_command)"', row) or row.startswith(b'{"type":"api-request'):
+                    continue
+                try:
+                    d = json.loads(row)
+                    t = dt.datetime.fromisoformat(d["timestamp"].replace("Z", "+00:00")).astimezone().replace(microsecond=0).isoformat()
+                except (ValueError, KeyError):
+                    continue
+                if t >= floor and not d.get("isSidechain"):
+                    heard(s, got, d, t)
+        for t, url in got["made"]:
+            if since(t) < NAMING or url in [p.get("pr") for p in s["prs"]]:
+                continue
+            if s["size"] != "big" and (not s["prs"] or len(s["prs"]) == 1 and not s["prs"][0].get("pr")):
+                s["prs"] = s["prs"] or [whole(s)]
+                p = s["prs"][0]
+            else:
+                n = max([int(x["id"][1:]) for x in s["prs"] if re.fullmatch(r"P\d+", x["id"])], default=0) + 1
+                p = {"id": "P%d" % n, "title": "PR #" + url.split("/")[-1], "tasks": [], "auto": True}
+                s["prs"].append(p)
+            shipped(s, p, "pr", url, t)
+        held = min(got["open"].values(), default=None)
+        s["held"] = held if held and since(held) > HELD_S else None
+
+
+def heard(s, got, d, t):
+    """One row of the lead's transcript."""
+    last = lambda *kinds: max([e["t"] for e in s["log"] if e["k"] in kinds], default="")
+    at = d.get("attachment") or {}
+    if (d.get("origin") or at.get("origin") or {}).get("kind") == "human" and s["waiting"] and t > s["waiting"]["since"]:
+        s["waits"].append([s["waiting"]["since"], t])
+        s["waiting"] = None
+        s["log"].append({"t": t, "k": "answered"})
+    message = d.get("message") or {}
+    parts = message.get("content") if isinstance(message.get("content"), list) else []
+    if d["type"] == "assistant" and message.get("id") != got["msg"]:
+        got.update(msg=message.get("id"), open={})   # it went on, so nothing before holds it
+    for x in parts:
+        if x.get("type") == "tool_result":
+            got["open"].pop(x["tool_use_id"], None)
+            if x["tool_use_id"] in got["creates"]:
+                got["made"] += [(t, url) for url in re.findall(r"https://[\w.-]+/[\w.-]+/[\w.-]+/pull/\d+", json.dumps(x.get("content")))[-1:]]
+        if x.get("type") != "tool_use":
+            continue
+        got["open"][x["id"]] = t
+        said = x["input"]
+        if re.search(r"\bgh pr create\b", str(said.get("command", ""))):
+            got["creates"].add(x["id"])
+        text = (said.get("recap") or said.get("intro")) if x["name"].startswith("mcp__ccd_turn__") else None
+        if text and t > last("say"):
+            s["now"] = re.split(r"(?<=[.!?])\s", text.strip())[0]
+            s["log"].append({"t": t, "k": "say", "note": s["now"]})
+            s["updatedAt"] = max(s["updatedAt"], t)
+            if t > s["beats"][-1]:
+                s["beats"].append(t)
+        if text and said.get("blocked") and said.get("ask") and t > last("ask", "answered"):
+            s["waiting"] = {"since": t, "note": said["ask"]}
+            s["log"].append({"t": t, "k": "ask", "note": said["ask"]})
+
+
 def watch():
     """Runs apart: brings what the agents and GitHub do to the pages, so nobody has to report it."""
     beat, me, seen, asked = os.path.join(A, "watch"), str(os.getpid()), {}, 0
@@ -651,6 +729,8 @@ def watch():
                     continue
                 before, t = json.dumps(s), now()
                 follow(s, seen)
+                if s["run"] == next(x["run"] for x in going if x["session"] == s["session"]):
+                    listen(s, seen)          # the run its session is at
                 for p in on_github(s):
                     got, merged = news.get(p["pr"], ({}, None))
                     for k, v in got.items():
@@ -682,7 +762,7 @@ def keep_watch():
 
 
 def c_use(s, args, opt):
-    s["session"] = SESSION
+    s["session"], s["joinedAt"] = SESSION, s["updatedAt"]
     s["finishedAt"] = None
 
 
@@ -708,53 +788,41 @@ COMMANDS = {k[2:]: v for k, v in globals().items() if k.startswith("c_") and k !
 
 
 def hook():
-    """Told by the app of a tool call of the lead or of a message to it. What it said to the person goes on the
-    page; the person's answer ends the wait; a page quiet for long is brought up every QUIET_MIN, an agent that has
-    forgotten its beginning each time it does."""
+    """Told by the app of a tool call of the lead. Speaks to the lead: a page it has left alone for long, sooner at the
+    end or the start of a turn, and an agent that has forgotten its beginning, each time it does."""
     call = CALL
     mine = [s for s in runs() if s["session"] == call["session_id"] and not s["finishedAt"]]
     if not mine:
         return
     keep_watch()
-    tool, said = call.get("tool_name", ""), call.get("tool_input") or {}
-    text = (said.get("recap") or said.get("intro")) if tool.startswith("mcp__ccd_turn__") else None
-    prompt = call.get("prompt", "")
-    with Lock(20):                                   # a session never waits long for its page
-        s = read(mine[0]["run"])
-        answer = s["waiting"] and prompt and not re.match(NOT_A_PERSON, prompt)
-        if text or answer:
-            s["updatedAt"] = now()
-            s["beats"].append(s["updatedAt"])
-            if answer:
-                close_wait(s)
-            if text:
-                s["now"] = re.split(r"(?<=[.!?])\s", text.strip())[0]
-                log(s, "say", note=s["now"])
-                if said.get("blocked") and said.get("ask"):
-                    c_ask(s, [said["ask"]], {})
-            return save(s)
+    s = mine[0]
+    mark = lambda name: os.path.join(A, s["run"], name)
+    open(mark("hooked"), "w").close()
+
     def tell(text):
         print(json.dumps({"hookSpecificOutput": {"hookEventName": call["hook_event_name"], "additionalContext": text}}))
 
-    mark = os.path.join(A, s["run"], "worn")
-    if s["worn"] and not prompt:
-        heard = json.loads(open(mark).read()) if os.path.exists(mark) else {}
+    if s["worn"]:
+        heard = json.loads(open(mark("worn")).read()) if os.path.exists(mark("worn")) else {}
         fresh = ["\"%s\" (%s), %d times" % (title, name, n) for name, (title, n) in s["worn"].items() if n > heard.get(name, 0)]
         if fresh:
-            replace(mark, json.dumps({**heard, **{name: n for name, (_, n) in s["worn"].items()}}))
+            replace(mark("worn"), json.dumps({**heard, **{name: n for name, (_, n) in s["worn"].items()}}))
             return tell("Agents whose context has been summarized: %s. They no longer know their beginning. Give them nothing "
                         "more: let each commit what works and write down what is open, and a fresh agent take the rest." % ", ".join(fresh))
-    mark = os.path.join(A, s["run"], "reminded")
-    quiet = min(since(s["updatedAt"]), time.time() - os.path.getmtime(mark) if os.path.exists(mark) else 1e9)
-    if s["waiting"] or prompt or quiet < QUIET_MIN * 60:
+    turn = call.get("tool_name", "").startswith("mcp__ccd_turn__")
+    last = s.get("calledAt", s["updatedAt"])
+    told_ago = time.time() - os.path.getmtime(mark("reminded")) if os.path.exists(mark("reminded")) else 1e9
+    if s["waiting"] or since(last) < 60 * (TURN_MIN if turn else QUIET_MIN) or told_ago < 60 * QUIET_MIN:
         return
-    open(mark, "w").close()
+    open(mark("reminded"), "w").close()
     stage = " ".join(x for x in STAGES if s["stages"][x]["status"] == "now") or "none"
     tasks = ", ".join("%s %s" % (t["id"], t["status"]) for t in s["tasks"]) or "none"
-    text = ("Nothing was said to the autopilot page since %s. It shows stage: %s; tasks: %s; now: %s. Put right what is "
-            "not true, and `say` where the work is, chained onto your next command." % (
-                s["updatedAt"][11:16], stage, tasks, s["now"] or "nothing"))
-    tell(text)
+    prs = ", ".join("%s %s" % (p["id"], " ".join(filter(None, [
+        "without a name" if p.get("auto") else "", "merged" if p.get("merge") == "done" else p.get("ci") or "not open",
+        "deploy=" + p.get("deploy", "unknown") if p.get("merge") == "done" else ""]))) for p in s["prs"]) or "none"
+    tell("Your last word to the autopilot page was at %s. It shows stage: %s; tasks: %s; pull requests: %s. Put right what is "
+         "not true, chained onto your next command: work that is in no task yet (`tasks`), a pull request without a name "
+         "(`prs`), what has ended (`task`, `ship`)." % (last[11:16], stage, tasks, prs))
 
 
 def main():
@@ -785,6 +853,11 @@ def main():
             s = current()
         if s["finishedAt"] and cmd not in ("status", "use", "init"):
             die("%s is finished; `use %s` opens it again, `init` starts another" % (s["run"], s["run"]))
+        before, mark = s.get("calledAt"), os.path.join(A, s["run"], "hooked")
+        if cmd not in ("init", "use") and before and since(before) > 120 \
+                and not (os.path.exists(mark) and time.time() - os.path.getmtime(mark) <= since(before) + 1):
+            print("! the app does not remind this session of the page: invoke the autopilot skill once more, the work goes on")
+        s["calledAt"] = now()
         if cmd not in ("init", "status"):
             s["updatedAt"] = now()
             s["beats"].append(s["updatedAt"])

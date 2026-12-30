@@ -1,4 +1,5 @@
 """python tests/test_ap.py — a whole run in a throwaway repository, through the command line."""
+import datetime as dt
 import importlib.util
 import json
 import os
@@ -114,7 +115,7 @@ class Run(unittest.TestCase):
                 time.sleep(0.05)
         return ap
 
-    def test_the_app_tells_the_page(self):
+    def test_the_app_reminds_the_lead(self):
         self.init()
         self.ap("say", "пишу")
         path = next(pathlib.Path(self.dir, ".autopilot").glob("*-a")) / "state.js"
@@ -122,28 +123,86 @@ class Run(unittest.TestCase):
         def hook(**kw):
             return self.ap("hook", text=json.dumps({"session_id": "one", "hook_event_name": "PostToolUse", **kw}))
 
-        self.assertEqual(hook(), "")                          # just written
-        s = self.state()
-        s["updatedAt"] = "2020-01-01T10:00:00+00:00"
-        path.write_text("window.STATE=" + json.dumps(s), "utf-8")
-        self.assertEqual(hook(agent_id="sub"), "")            # a helper does not keep the page
-        self.assertEqual(hook(session_id="two"), "")
-        said = json.loads(hook())["hookSpecificOutput"]["additionalContext"]
-        self.assertIn("since 10:00", said)
-        self.assertIn("пишу", said)
-        self.assertEqual(hook(), "")                          # not at every call
-        self.assertEqual(self.state()["rev"], s["rev"])
+        def called(minutes):
+            s = dict(self.state(), calledAt=(dt.datetime.now().astimezone() - dt.timedelta(minutes=minutes)).isoformat())
+            path.write_text("window.STATE=" + json.dumps(s), "utf-8")
+            return s
 
-        wrap = {"recap": "Часть 1.2 готова. Дальше вторая.", "ask": "Вливать?"}
-        hook(tool_name="mcp__ccd_turn__wrap_up", tool_input=wrap)
-        s = self.state()
+        self.assertEqual(hook(), "")                          # just written
+        s = called(5)
+        self.assertEqual(hook(), "")
+        self.assertEqual(hook(tool_name="mcp__ccd_turn__wrap_up", agent_id="sub"), "")   # a helper does not keep the page
+        self.assertEqual(hook(tool_name="mcp__ccd_turn__wrap_up", session_id="two"), "")
+        said = json.loads(hook(tool_name="mcp__ccd_turn__wrap_up"))["hookSpecificOutput"]["additionalContext"]
+        self.assertIn("was at %s" % s["calledAt"][11:16], said)
+        self.assertEqual(hook(tool_name="mcp__ccd_turn__wrap_up"), "")   # not at every call
+        self.assertEqual(self.state()["rev"], s["rev"])
+        os.remove(path.parent / "reminded")
+        called(25)
+        self.assertIn("tasks: none", hook())
+
+        called(5)
+        self.assertNotIn("once more", self.ap("say", "дальше"))
+        called(5)
+        os.utime(path.parent / "hooked", (1, 1))              # the last call of this tool went by unseen
+        self.assertIn("once more", self.ap("say", "дальше"))
+
+    def test_the_page_reads_the_lead_itself(self):
+        self.init("a", session="one")
+        self.ap("words", text="раз\n")
+        self.ap("tasks", text="01 | а | R1 |\n")
+        ap = self.module()
+        root = pathlib.Path(self.dir, "projects", "p")
+        root.mkdir(parents=True)
+        begin = dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)
+        s, seen = ap.read(next(r["run"] for r in ap.runs())), {}
+        s["startedAt"] = s["updatedAt"] = begin.astimezone().isoformat()
+        s["beats"], s["log"], ids = [s["startedAt"]], [], iter(range(99))
+
+        def lead(minute, kind, *parts, **kw):
+            row = {"type": kind, "timestamp": (begin + dt.timedelta(minutes=minute)).isoformat().replace("+00:00", "Z"), **kw}
+            if parts:
+                row["message"] = {"id": "m%d" % next(ids), "content": list(parts)}
+            with open(root / "one.jsonl", "a", encoding="utf-8") as f:
+                f.write(json.dumps(row, separators=(",", ":")) + "\n")
+            ap.listen(s, seen)
+
+        use = lambda i, name, **kw: {"type": "tool_use", "id": i, "name": name, "input": kw}
+        result = lambda i, text="": {"type": "tool_result", "tool_use_id": i, "content": text}
+        turn, human = "mcp__ccd_turn__wrap_up", {"origin": {"kind": "human"}}
+        lead(-5, "assistant", use("t0", turn, recap="Прошлая работа."))
+        self.assertIsNone(s["now"])
+        lead(1, "assistant", use("t1", turn, recap="Часть 1.2 готова. Дальше вторая.", ask="Вливать?"))
         self.assertEqual((s["now"], s["waiting"]), ("Часть 1.2 готова.", None))
-        hook(tool_name="mcp__ccd_turn__wrap_up", tool_input=dict(wrap, blocked=True))
-        self.assertEqual(self.state()["waiting"]["note"], "Вливать?")
-        hook(hook_event_name="UserPromptSubmit", prompt="<task-notification>\n<task-id>x</task-id>")
-        self.assertTrue(self.state()["waiting"])
-        hook(hook_event_name="UserPromptSubmit", prompt="да")
-        self.assertEqual((self.state()["waiting"], len(self.state()["waits"])), (None, 1))
+        lead(2, "assistant", use("t2", turn, recap="Жду.", ask="Вливать?", blocked=True))
+        self.assertEqual(s["waiting"]["note"], "Вливать?")
+        lead(3, "user", origin={"kind": "task-notification"}, message={"content": "готово"})
+        self.assertTrue(s["waiting"])
+        lead(4, "user", message={"content": "да"}, **human)
+        self.assertEqual((s["waiting"], len(s["waits"])), (None, 1))
+
+        lead(5, "assistant", use("t3", "Bash", command="cd x && gh pr create --fill"))
+        lead(6, "user", result("t3", "https://github.invalid/o/r/pull/7\n"))
+        self.assertEqual([(p["id"], p["title"], p["pr"][-1]) for p in s["prs"]], [("P1", "Проба </script>", "7")])
+        lead(7, "assistant", use("t4", "Bash", command="gh pr create --fill"))
+        lead(8, "user", result("t4", [{"type": "text", "text": "https://github.invalid/o/r/pull/8"}]))
+        self.assertEqual([p["title"] for p in s["prs"]], ["Проба </script>", "PR #8"])
+        lead(9, "assistant", use("t5", "Bash", command="gh pr view https://github.invalid/o/r/pull/9"))
+        self.assertEqual(s["held"][:16], (begin + dt.timedelta(minutes=9)).astimezone().isoformat()[:16])
+        lead(60, "user", result("t5", "https://github.invalid/o/r/pull/9"))
+        self.assertEqual((s["held"], len(s["prs"])), (None, 2))    # looking at one is not opening it
+
+        s["log"].append({"t": ap.now(), "k": "say", "note": "сам"})
+        ap.save(s)
+        self.ap("prs", text="P1 | раз | 01\n")                # the unnamed one stays until it is named
+        self.assertEqual([p["id"] for p in self.state()["prs"]], ["P1", "P2"])
+        self.ap("prs", text="P1 | раз | 01\nP3 | два | 01\n")
+        self.ap("ship", "P3", "pr=https://github.invalid/o/r/pull/8")
+        self.assertEqual([(p["id"], p["title"]) for p in self.state()["prs"]], [("P1", "раз"), ("P3", "два")])
+        s = ap.read(s["run"])
+        s["now"] = "сам"
+        ap.listen(s, {})                                      # the watcher begins anew: nothing comes twice
+        self.assertEqual((s["now"], len(s["prs"]), s["waiting"], len(s["waits"])), ("сам", 2, None, 1))
 
     def test_parts_move_with_their_agents(self):
         self.init()

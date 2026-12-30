@@ -8,11 +8,6 @@ hooks:
         - type: command
           command: 'python "${CLAUDE_PLUGIN_ROOT}/tools/ap.py" hook || exit 0'
           timeout: 10
-  UserPromptSubmit:
-    - hooks:
-        - type: command
-          command: 'python "${CLAUDE_PLUGIN_ROOT}/tools/ap.py" hook || exit 0'
-          timeout: 10
 ---
 
 # Autopilot
@@ -52,7 +47,7 @@ Parts that ship apart go through build, check and ship each at its own pace.
 
 `python <this folder>/tools/ap.py` keeps the state and serves the page; `ap.py help` lists the calls. `init` prints the address: open it in the app's built-in browser (`preview_start` with that `url`, then show the pane) and leave it there.
 
-Much of it moves by itself: a part with its agent, when the agent's description begins with the part's number (`02 build: …`, `02 review: …`); CI and merges from GitHub; what you say in `update_plan` and `wrap_up`; the person's answer. Yours is what only you know: the wishes, the choice, the parts and pull requests, what you do with your own hands, the checks, the deploy. Chain those calls onto the command that does the work. Everything on the page is for the person: their language, no file names, no codes.
+Much of it moves by itself: a part with its agent, when the agent's description begins with the part's number (`02 build: …`, `02 review: …`); a pull request you open, its CI and merge; what you say in `update_plan` and `wrap_up`; the person's answer. Yours is what only you know: the wishes, the choice, the parts and pull requests, what you do with your own hands, the checks, the deploy. What the person adds on the way becomes a wish and a part before you start on it. Chain those calls onto the command that does the work. Everything on the page is for the person: their language, no file names, no codes.
 
 ## With the person
 

@@ -300,7 +300,7 @@ function steps(S, p, taskShare) {
   const at = {done: 1, review: .5, fix: .5}, one = S.stages;
   const v = {
     code: merged ? 1 : T.length ? mean(T.map(t => ['done', 'review', 'fix'].includes(t.status) ? 1 : taskShare(t))) : p.pr || one.check.from ? 1 : one.build.from ? .5 : 0,
-    review: merged ? 1 : T.length ? mean(T.map(t => at[t.status] || 0)) : S.checks.review ? {ok: 1}[S.checks.review.status] || .5 : 0,
+    review: merged ? 1 : T.length ? mean(T.map(t => at[t.status] || 0)) : p.auto ? 0 : S.checks.review ? {ok: 1}[S.checks.review.status] || .5 : 0,
     ci: merged || p.ci === 'green' ? 1 : p.ci ? Math.max(.15, p.checks && p.checks.all ? .9 * p.checks.ok / p.checks.all : .5) : 0,
     merge: merged ? 1 : 0, deploy: {done: 1, run: .5, bad: .5}[p.deploy] || 0
   };
@@ -372,6 +372,7 @@ function hero(S, P) {
     const going = T.filter(t => ['now', 'review', 'fix'].includes(t.status));
     h2 = S.prs.length > 1 ? `Выпущено ${S.prs.filter(p => p.deploy === 'none' ? p.merge === 'done' : p.deploy === 'done').length} из ${S.prs.length}` : at === 'build' && going.length ? (going.length > 2 ? `Идут ${going.length} ${plural(going.length, 'часть', 'части', 'частей')} сразу` : going.map(t => esc(t.title)).join(', ')) : at ? DOING[at] : 'Открываю работу';
     lead = esc(S.now || '');
+    if (S.held) hint = `<span class="hint">${ic('msg', 'm')}Один шаг в чате не заканчивается с ${hhmm(S.held)}. Загляни туда: возможно, он ждёт твоего разрешения</span>`;
     // Several releases wait on CI, on each other and on the machine: no estimate of theirs held true.
     sub = P.left == null || S.prs.length > 1 ? `<span data-from="${S.startedAt}"></span> в работе` : leftText(P.left);
   }
