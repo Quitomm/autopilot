@@ -4,7 +4,7 @@ Work in a branch of its own worktree, cut from the fresh main branch; the person
 
 Before the first line of code invoke the `ponytail:ponytail` skill, unless its rules are already in front of you: the cheapest place to remove code is before it is written.
 
-**Normal: you write.** `tasks` with two to five steps the person would recognise, so the page can show progress, then one after another: `task 01 start` … `task 01 done`, chained. New logic gets a test that fails without it. Run the tests of what you touched, and `tests 34/0`.
+**Normal: you write.** `tasks` with two to five steps the person would recognise, so the page can show progress, then one after another: `task 01 start` … `task 01 done`, chained. New logic gets a test that fails without it, also for its failed and disconnected cases. Run the tests of what you touched, and `tests 34/0`.
 
 **Big: builders write.**
 1. `task 01 02 start`, and in the same message one agent per task with no open `after`, each in its own worktree (`isolation: "worktree"`). The dispatch: "Read `<this skill>/prompts/builder.md`", the task's wishes verbatim, `borders.md`, the files to read with line ranges, the test command, the branch to start from.
