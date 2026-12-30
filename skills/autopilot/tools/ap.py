@@ -8,17 +8,24 @@
   ap.py variants                  stdin: "name | gist | price" per line
   ap.py choose 2 [--note "their words"]
   ap.py idea "text" [--price "…"]      ap.py idea I1 [I2] yes|no|later
-  ap.py tasks                     stdin: "01 | title | R1 R2 | after 02 03" per line
+  ap.py tasks                     stdin: "01 | title | R1 R2 | after 02 03" per line; again: the new whole list, statuses stay
   ap.py task 01 [02] start|review|fix|done|fail [--note "…"]
   ap.py tests 34/0
   ap.py check review|accept|live start|ok|bad [--note "…"]
-  ap.py ship pr=URL ci=run|green|red merge=wait|done deploy=run|done|bad
+  ap.py prs                       stdin: "P1 | title | 01 02" per line: the work cut into pull requests
+  ap.py ship [P1] pr=URL merge=wait|done deploy=run|done|bad|none [ci=run|green|red]
+                                  with a GitHub URL the CI and the merge come from GitHub by themselves;
+                                  deploy=none where a merge puts nothing out
   ap.py say "what is going on now"
   ap.py ask "what we wait for"         ap.py answered
   ap.py need "what only the person can give"      ap.py left "what stays open"
   ap.py finish --result "…" [--as-is "their words"]
   ap.py status                    where the run stands; what to read after a break
   ap.py use RUN                   this session goes on with an unfinished run
+
+By themselves: a task moves with the agent whose description begins with its number ("02 build: …", "02 review: …",
+"02 accept: …"); CI and merges come from GitHub, and a merge closes the tasks and wishes of its pull request; `say`
+comes from update_plan and wrap_up; `answered` from the person's message. A call of yours always stands over these.
 
 A run belongs to the session that opened it, so two sessions in one repository keep apart.
 Everything lives in .autopilot/ of the main checkout, which git does not see.
@@ -32,10 +39,13 @@ import socket
 import subprocess
 import sys
 import time
-import urllib.request
 
 for _s in (sys.stdin, sys.stdout, sys.stderr):
     _s.reconfigure(encoding="utf-8")
+
+CALL = json.load(sys.stdin) if sys.argv[1:] == ["hook"] else {}
+if CALL.get("agent_id"):                             # a helper's call: nothing to do, and quickly
+    sys.exit()
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 TEMPLATE = os.path.join(os.path.dirname(HERE), "page.html")
@@ -46,8 +56,14 @@ STAGES = ["study", "choice", "plan", "build", "check", "ship"]
 WORD = ("open", "done", "need", "later", "no")
 TASK = {"start": "now", "review": "review", "fix": "fix", "done": "done", "fail": "failed"}
 CHECK = {"start": "now", "ok": "ok", "bad": "bad"}
-SHIP = {"ci": ("run", "green", "red"), "merge": ("wait", "done"), "deploy": ("run", "done", "bad")}
+SHIP = {"ci": ("run", "green", "red"), "merge": ("wait", "done"), "deploy": ("run", "done", "bad", "none")}
+PASSED = ("SUCCESS", "SKIPPED", "NEUTRAL")
+WATCH_S, GITHUB_S, QUIET_END, FORGOTTEN = 15, 45, 3600, 24 * 3600
+CONFIG = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.join(os.path.expanduser("~"), ".claude")
+CHECKER = r"review|accept|check|critique|ревью|провер|приём"
+NOT_A_PERSON = r"\s*<(task-notification|side-sessions-event|ci-monitor-event|cross-session-message|system-reminder)"
 STOP_DELAY = 12
+QUIET_MIN = 20
 
 
 def now():
@@ -79,7 +95,19 @@ A, EXCLUDE = home()
 
 def read(run):
     with open(os.path.join(A, run, "state.js"), encoding="utf-8") as f:
-        return json.loads(f.read().split("=", 1)[1])
+        s = dict({"prs": [], "agents": {}, "busy": 0}, **json.loads(f.read().split("=", 1)[1]))
+    if s["ship"] and not s["prs"]:                   # written before the page knew several pull requests
+        s["prs"] = [dict(whole(s), **s["ship"])]
+    return s
+
+
+def whole(s):
+    """The one pull request of a work nobody split. A big one may go on in others: its tasks are not all here."""
+    return {"id": "P1", "title": s["title"], "tasks": [] if s["size"] == "big" else [t["id"] for t in s["tasks"]]}
+
+
+def since(t):
+    return time.time() - dt.datetime.fromisoformat(t).timestamp()
 
 
 def replace(path, text):
@@ -107,10 +135,14 @@ def save(s):
 def runs():
     out = []
     for p in glob.glob(os.path.join(A, "*", "state.js")):
-        try:
-            out.append(read(os.path.basename(os.path.dirname(p))))
-        except (ValueError, IndexError, OSError):
-            print("! unreadable: " + p)
+        for last in (False, False, True):            # Windows: another call may be replacing it right now
+            try:
+                out.append(read(os.path.basename(os.path.dirname(p))))
+                break
+            except (ValueError, IndexError, KeyError, OSError):
+                if last:
+                    print("! unreadable: " + p, file=sys.stderr)
+                time.sleep(0.03)
     return sorted(out, key=lambda s: s["updatedAt"], reverse=True)
 
 
@@ -129,9 +161,12 @@ class Lock:
     """Calls sent in one message run side by side; the state is read, changed and written whole."""
     path = os.path.join(A, ".lock")
 
+    def __init__(self, tries=200):
+        self.tries = tries
+
     def __enter__(self):
         os.makedirs(A, exist_ok=True)
-        for _ in range(200):
+        for _ in range(self.tries):
             try:
                 return os.mkdir(self.path)
             except (FileExistsError, PermissionError):
@@ -154,6 +189,7 @@ def log(s, kind, **kw):
 # ── server ──────────────────────────────────────────────────────────────────
 
 def answers(port, run):
+    import urllib.request                            # slow to load, and the hook never needs it
     try:
         with urllib.request.urlopen("http://127.0.0.1:%d/%s/state.js" % (port, run), timeout=2) as r:
             return r.status == 200
@@ -261,7 +297,7 @@ def c_init(args, opt):
             "startedAt": t, "updatedAt": t, "finishedAt": None, "result": None, "asIs": None,
             "stages": {x: {"status": "wait"} for x in STAGES}, "now": None, "waiting": None, "waits": [],
             "beats": [t], "words": [], "variants": [], "chosen": None, "ideas": [], "tasks": [], "tests": None,
-            "checks": {}, "ship": {}, "need": [], "left": [], "log": [{"t": t, "k": "init"}]}
+            "checks": {}, "ship": {}, "prs": [], "agents": {}, "busy": 0, "need": [], "left": [], "log": [{"t": t, "k": "init"}]}
 
 
 def c_words(s, args, opt):
@@ -372,20 +408,63 @@ def c_check(s, args, opt):
     if len(args) != 2 or args[0] not in ("review", "accept", "live") or args[1] not in CHECK:
         die("check review|accept|live start|ok|bad")
     s["checks"][args[0]] = {"status": CHECK[args[1]], "note": opt.get("note"), "at": s["updatedAt"]}
-    if args == ["accept", "ok"]:
+    if args == ["accept", "ok"] and len(s["prs"]) < 2:   # of several, each closes its own at the merge
         for w in s["words"]:
             if w["status"] == "open":
                 w["status"] = "done"
     log(s, "check", id=args[0], act=args[1], note=opt.get("note"))
 
 
+def c_prs(s, args, opt):
+    old, fresh = {p["id"]: p for p in s["prs"]}, []
+    for x in lines():
+        c = [p.strip() for p in x.split("|")]
+        if len(c) != 3 or not re.fullmatch(r"\w+", c[0]) or not c[2]:
+            die('a pull request is "P1 | title | 01 02": ' + x)
+        fresh.append(dict(old.get(c[0], {}), id=c[0], title=c[1], tasks=c[2].split()))
+    pick(s["tasks"], [i for p in fresh for i in p["tasks"]], "task")
+    s["prs"] = fresh
+    lost = [t["id"] for t in s["tasks"] if not any(t["id"] in p["tasks"] for p in fresh)]
+    if lost:
+        print("! in no pull request: " + " ".join(lost))
+
+
+def shipped(s, p, k, v, t):
+    """One change of a pull request, told by the lead or by GitHub."""
+    p[k] = v
+    if v == "done":
+        p[k + "At"] = t
+    if (k, v) == ("merge", "done"):
+        for task in s["tasks"]:
+            if task["id"] in p["tasks"] and task["status"] != "done":
+                task.update(status="done", to=t, note=None)
+                task.setdefault("from", t)
+        out = {i for x in s["prs"] if x.get("merge") == "done" for i in x["tasks"]}
+        for w in s["words"]:                         # each part is accepted before it is merged
+            its = {task["id"] for task in s["tasks"] if w["id"] in task["words"]}
+            if w["status"] == "open" and its & set(p["tasks"]) and its <= out:
+                w["status"] = "done"
+    s["log"].append({"t": t, "k": "ship", "id": k, "act": v, "pr": p["id"]})
+
+
 def c_ship(s, args, opt):
-    for a in args or [""]:
+    s["prs"] = s["prs"] or [whole(s)]
+    if s["size"] == "big" and not any(p["tasks"] for p in s["prs"]):
+        print("! several pull requests? name them with `prs`: P1 | title | 01 02")
+    if args and "=" not in args[0]:
+        p = pick(s["prs"], [args.pop(0)], "pull request")[0]
+    elif len(s["prs"]) == 1:
+        p = s["prs"][0]
+    else:
+        die("which one: ship %s …" % "|".join(p["id"] for p in s["prs"]))
+    for a in sorted(args, key=lambda x: not x.startswith("pr=")) or [""]:
         k, _, v = a.partition("=")
         if k != "pr" and v not in SHIP.get(k, ()):
-            die("ship pr=URL ci=run|green|red merge=wait|done deploy=run|done|bad")
-        s["ship"][k] = v
-        log(s, "ship", id=k, act=v)
+            die("ship [P1] pr=URL merge=wait|done deploy=run|done|bad|none [ci=run|green|red]")
+        if k == "pr" and p.get("pr", v) != v:        # another one in its place starts afresh
+            for old in ("ci", "checks", "merge", "mergeAt", "deploy", "deployAt", "lost"):
+                p.pop(old, None)
+        shipped(s, p, k, v, s["updatedAt"])
 
 
 def c_say(s, args, opt):
@@ -428,6 +507,173 @@ def c_finish(s, args, opt):
     log(s, "finish")
 
 
+def on_github(s):
+    return [p for p in s["prs"] if re.match(r"https://[^/]+/[^/]+/[^/]+/pull/\d+", p.get("pr", ""))
+            and p.get("merge") != "done" and since(s["updatedAt"]) < FORGOTTEN]
+
+
+def look(url):
+    """What GitHub says of one pull request, in this file's words."""
+    r = subprocess.run(["gh", "pr", "view", url, "--json", "state,mergedAt,statusCheckRollup"], capture_output=True,
+                       text=True, encoding="utf-8", timeout=60)
+    if r.returncode:
+        return {"lost": True}, None
+    d = json.loads(r.stdout)
+    got = [(c.get("name") or c.get("context"), c.get("conclusion") or c.get("state") or "") for c in d["statusCheckRollup"]]
+    bad = [n for n, v in got if v and v not in PASSED + ("PENDING", "EXPECTED")]
+    ok = sum(v in PASSED for _, v in got)
+    return {"lost": False, "checks": {"ok": ok, "all": len(got), "bad": bad},
+            "ci": "red" if bad else None if not got else "green" if ok == len(got) else "run",
+            "merge": {"MERGED": "done", "CLOSED": "closed"}.get(d["state"])}, d.get("mergedAt")
+
+
+def told(path):
+    """How an agent's own transcript ends: ("run" or "end", who set it going last)."""
+    with open(path, "rb") as f:
+        f.seek(max(0, os.path.getsize(path) - 300000))
+        rows = f.read().decode("utf-8", "replace").splitlines()
+    end = None
+    for row in reversed(rows):
+        try:
+            d = json.loads(row)
+        except ValueError:                           # the cut first line, or the last one half written
+            continue
+        if d.get("type") not in ("user", "assistant"):
+            continue
+        if end is None:
+            end = "end" if d["type"] == "assistant" and d["message"].get("stop_reason") not in (None, "tool_use") else "run"
+        if d["type"] == "user" and d.get("origin"):
+            return end, d["origin"].get("kind")
+    return end or "run", None
+
+
+def follow(s, seen):
+    """The parts move with their agents: "02 build" at work, "02 build" ended, "02 review" at work."""
+    t, start = now(), dt.datetime.fromisoformat(s["startedAt"]).timestamp()
+    known, checked, busy = s["agents"], set(), 0
+    for meta in glob.glob(os.path.join(CONFIG, "projects", "*", s["session"] or "-", "subagents", "agent-*.meta.json")):
+        path = meta[:-len(".meta.json")] + ".jsonl"
+        try:
+            size, at = os.path.getsize(path), os.path.getmtime(path)
+            if at < start:
+                continue
+            if seen.get(path, (None,))[0] != size:
+                with open(meta, encoding="utf-8") as f:
+                    seen[path] = size, json.load(f).get("description") or "", told(path)
+        except (OSError, ValueError):
+            continue
+        _, title, (state, by) = seen[path]
+        alive = state == "run" and time.time() - at < 1200
+        busy += alive
+        ids, role = [], ""
+        for word in re.findall(r"\w+", title):
+            if word not in [k["id"] for k in s["tasks"]]:
+                role = word
+                break
+            ids.append(word)
+        if not ids:
+            continue
+        check, name = re.match(CHECKER, role, re.I), os.path.basename(path)[6:-6]
+        if check and alive:
+            checked.update(ids)
+        if known.get(name) == state:
+            continue
+        for step in (["run"] if name not in known and state == "end" else []) + [state]:
+            for k in s["tasks"]:
+                was = k["status"]
+                if k["id"] not in ids or was == "done":
+                    continue
+                to = ("review" if step == "run" and was == "now" else was) if check else \
+                    ("review" if was in ("now", "fix") else was) if step == "end" else \
+                    ("fix" if by == "coordinator" or k.get("fixes") else "now") if was == "review" else \
+                    "now" if was in ("wait", "failed") else was
+                if to == was:
+                    continue
+                k.update(status=to, note=None)
+                k.setdefault("from", t)
+                k.pop("to", None)
+                k["fixes"] = k.get("fixes", 0) + (to == "fix" and by == "coordinator")
+                s["log"].append({"t": t, "k": "task", "ids": [k["id"]], "act": "start" if to == "now" else to})
+        known[name] = state
+    for k in s["tasks"]:
+        if k.get("checking", False) != (k["id"] in checked):
+            k["checking"] = k["id"] in checked
+    s["busy"] = busy
+    if s["stages"]["build"]["status"] == "wait" and any(k["status"] in ("now", "review", "fix") for k in s["tasks"]):
+        kept = {k: s[k] for k in ("updatedAt", "now")}
+        s["updatedAt"] = t
+        enter(s, "build")
+        s.update(kept)                               # what the lead said last still stands
+    if busy and since(s["beats"][-1]) > 240:
+        s["beats"].append(t)                         # agents at work are work: the clock goes on
+
+
+def watch():
+    """Runs apart: brings what the agents and GitHub do to the pages, so nobody has to report it."""
+    beat, me, seen, asked = os.path.join(A, "watch"), str(os.getpid()), {}, 0
+    with Lock():
+        if watched():
+            return                                   # calls sent together start several: the first one stays
+        replace(beat, me)
+    while True:
+        try:
+            with open(beat, encoding="utf-8") as f:
+                if f.read() != me:
+                    return
+            os.utime(beat)
+        except OSError:
+            return
+        going = [s for s in runs() if not s["finishedAt"]]
+        if not any(on_github(s) or s["busy"] or since(s["updatedAt"]) < QUIET_END for s in going):
+            return os.remove(beat)
+        news = {}
+        if time.time() - asked >= GITHUB_S:
+            asked = time.time()
+            for url in {p["pr"] for s in going for p in on_github(s)}:
+                try:
+                    news[url] = look(url)
+                except (OSError, ValueError, subprocess.TimeoutExpired):
+                    news[url] = {"lost": True}, None
+        for run in [s["run"] for s in going]:
+            with Lock():
+                try:
+                    s = read(run)
+                except (OSError, ValueError):        # its folder was removed meanwhile
+                    continue
+                if s["finishedAt"]:
+                    continue
+                before, t = json.dumps(s), now()
+                follow(s, seen)
+                for p in on_github(s):
+                    got, merged = news.get(p["pr"], ({}, None))
+                    for k, v in got.items():
+                        if k == "merge" and not v:
+                            if p.get(k) == "closed":
+                                p.pop(k)             # opened again
+                            continue
+                        if p.get(k) == v:
+                            continue
+                        if k in ("ci", "merge") and v:
+                            shipped(s, p, k, v, merged if k == "merge" and merged else t)
+                        else:
+                            p[k] = v
+                if json.dumps(s) != before:
+                    save(s)
+        time.sleep(WATCH_S)
+
+
+def watched():
+    try:
+        return time.time() - os.path.getmtime(os.path.join(A, "watch")) < 120
+    except OSError:
+        return False
+
+
+def keep_watch():
+    if not watched():
+        detached([sys.executable, os.path.abspath(__file__), "watch"])
+
+
 def c_use(s, args, opt):
     s["session"] = SESSION
     s["finishedAt"] = None
@@ -442,13 +688,54 @@ def c_status(s, args, opt):
         for x in s[kind]:
             print("  %s %s · %s%s" % (x["id"], x["status"], x.get("text") or x["title"],
                                       " · " + x["note"] if x.get("note") else ""))
-    print("checks: %s · ship: %s · waiting: %s" % (
+    for p in s["prs"]:
+        print("  %s %s · %s · %s" % (p["id"], " ".join("%s=%s" % (k, p[k]) for k in ("ci", "merge", "deploy", "pr")
+                                                     if p.get(k)) or "not open", p["title"], " ".join(p["tasks"])))
+    print("checks: %s · waiting: %s" % (
         " ".join("%s=%s" % (k, v["status"]) for k, v in s["checks"].items()) or "—",
-        " ".join("%s=%s" % kv for kv in s["ship"].items()) or "—", (s["waiting"] or {}).get("note", "—")))
+        (s["waiting"] or {}).get("note", "—")))
     print("files: " + os.path.join(A, s["run"]))
 
 
 COMMANDS = {k[2:]: v for k, v in globals().items() if k.startswith("c_") and k != "c_init"}
+
+
+def hook():
+    """Told by the app of a tool call of the lead or of a message to it. What it said to the person goes on the
+    page; the person's answer ends the wait; a page quiet for long is brought up every QUIET_MIN."""
+    call = CALL
+    mine = [s for s in runs() if s["session"] == call["session_id"] and not s["finishedAt"]]
+    if not mine:
+        return
+    keep_watch()
+    tool, said = call.get("tool_name", ""), call.get("tool_input") or {}
+    text = (said.get("recap") or said.get("intro")) if tool.startswith("mcp__ccd_turn__") else None
+    prompt = call.get("prompt", "")
+    with Lock(20):                                   # a session never waits long for its page
+        s = read(mine[0]["run"])
+        answer = s["waiting"] and prompt and not re.match(NOT_A_PERSON, prompt)
+        if text or answer:
+            s["updatedAt"] = now()
+            s["beats"].append(s["updatedAt"])
+            if answer:
+                close_wait(s)
+            if text:
+                s["now"] = re.split(r"(?<=[.!?])\s", text.strip())[0]
+                log(s, "say", note=s["now"])
+                if said.get("blocked") and said.get("ask"):
+                    c_ask(s, [said["ask"]], {})
+            return save(s)
+    mark = os.path.join(A, s["run"], "reminded")
+    quiet = min(since(s["updatedAt"]), time.time() - os.path.getmtime(mark) if os.path.exists(mark) else 1e9)
+    if s["waiting"] or prompt or quiet < QUIET_MIN * 60:
+        return
+    open(mark, "w").close()
+    stage = " ".join(x for x in STAGES if s["stages"][x]["status"] == "now") or "none"
+    tasks = ", ".join("%s %s" % (t["id"], t["status"]) for t in s["tasks"]) or "none"
+    text = ("Nothing was said to the autopilot page since %s. It shows stage: %s; tasks: %s; now: %s. Put right what is "
+            "not true, and `say` where the work is, chained onto your next command." % (
+                s["updatedAt"][11:16], stage, tasks, s["now"] or "nothing"))
+    print(json.dumps({"hookSpecificOutput": {"hookEventName": call["hook_event_name"], "additionalContext": text}}))
 
 
 def main():
@@ -464,6 +751,10 @@ def main():
         return print(__doc__.strip())
     if cmd == "stop-server":
         return stop_server(args[0])
+    if cmd == "hook":
+        return hook()
+    if cmd == "watch":
+        return watch()
     if cmd != "init" and cmd not in COMMANDS:
         die("no command %s; see `ap.py help`" % cmd)
     with Lock():
@@ -483,6 +774,8 @@ def main():
         if cmd != "init":
             COMMANDS[cmd](s, args, opt)
         save(s)
+    if not s["finishedAt"]:
+        keep_watch()
     before, url = server()[0], serve(s["run"])
     if cmd in ("init", "use", "status") or server()[0] != before:
         print(url)

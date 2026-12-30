@@ -86,6 +86,21 @@
   .f-idle{background:var(--idle)}
   .f-q{background:var(--quiet)}
 
+  .pr{padding:14px 0;border-top:1px solid var(--line)}
+  .whead+.pr,.whead+.prl{border-top:0;padding-top:0}
+  .prt{display:flex;justify-content:space-between;gap:14px;font-size:15px;font-weight:650;line-height:1.35;overflow-wrap:anywhere}
+  .prt b{flex:none;font-weight:700;font-variant-numeric:tabular-nums}
+  .steps{display:grid;grid-template-columns:4fr 2fr 1.5fr 1.6fr 1.5fr;gap:5px;margin:10px 0 7px;font-size:12.5px;line-height:1.3;color:var(--mut)}
+  .steps.nodep{grid-template-columns:4fr 2fr 1.5fr 1.6fr}
+  .steps u{display:block;height:10px;border-radius:4px;background:var(--soft);overflow:hidden;margin-bottom:6px;text-decoration:none}
+  .steps i{display:block;height:100%;border-radius:4px;background-color:var(--done)}
+  .steps .now i{background-color:var(--now)}.steps .rev i{background-color:var(--rev)}.steps .fix i{background-color:var(--fix)}.steps .bad i{background-color:var(--bad)}
+  .steps .now,.tx-now{color:var(--now-tx)}.steps .rev,.tx-rev{color:var(--rev-tx)}.steps .fix,.tx-fix{color:var(--fix-tx)}.steps .bad,.tx-bad{color:var(--bad-tx)}
+  .prs{font-size:13px;color:var(--mut);line-height:1.45;overflow-wrap:anywhere}
+  .prl{display:flex;justify-content:space-between;align-items:baseline;gap:12px;padding:10px 0;border-top:1px solid var(--line);font-size:14.5px;overflow-wrap:anywhere}
+  .prl .ic{color:var(--done-tx);vertical-align:-2px;margin-right:8px}
+  .prl .prs{white-space:nowrap}
+
   .tl{display:grid;grid-template-columns:32px minmax(0,1fr) 64px;gap:4px 12px;align-items:center;margin-bottom:7px}
   .tl-id{font-size:14.5px;font-weight:750;color:var(--quiet)}
   .tl-id.on{color:var(--tx)}
@@ -182,6 +197,10 @@
     .seg{height:8px;border-radius:3px}
     .s-name{font-size:12px;margin-top:6px}
     .s-time{font-size:11.5px}
+    .prt,.prl{font-size:13.5px}
+    .steps{font-size:11.5px;gap:4px}
+    .steps u{height:8px;margin-bottom:5px}
+    .prs{font-size:12px}
     .tl{grid-template-columns:22px minmax(0,1fr) 44px;gap:3px 8px;margin-bottom:5px}
     .tl-id{font-size:12.5px}
     .bar{height:32px;border-radius:9px;font-size:13px;padding:0 4px 0 11px;gap:6px}
@@ -273,6 +292,29 @@ const timer = (from, to) => to ? clock(active(from, to)) : `<span data-from="${f
 const ago = t => { const m = Math.floor((Date.now() - ms(t)) / 60000); return m < 1 ? 'сейчас' : m < 60 ? `${m} мин` : `${Math.floor(m / 60)} ч`; };
 const hhmm = t => new Date(t).toLocaleTimeString('ru-RU', {hour: '2-digit', minute: '2-digit'});
 
+// ── a pull request: five steps, each from 0 to 1 ─────────────────────────────
+const STEP = {code: 50, review: 20, ci: 10, merge: 10, deploy: 10};
+const mean = a => a.length ? a.reduce((s, x) => s + x, 0) / a.length : 0;
+function steps(S, p, taskShare) {
+  const T = S.tasks.filter(t => p.tasks.includes(t.id)), merged = p.merge === 'done', has = st => T.some(t => t.status === st);
+  const at = {done: 1, review: .5, fix: .5}, one = S.stages;
+  const v = {
+    code: merged ? 1 : T.length ? mean(T.map(t => ['done', 'review', 'fix'].includes(t.status) ? 1 : taskShare(t))) : p.pr || one.check.from ? 1 : one.build.from ? .5 : 0,
+    review: merged ? 1 : T.length ? mean(T.map(t => at[t.status] || 0)) : S.checks.review ? {ok: 1}[S.checks.review.status] || .5 : 0,
+    ci: merged || p.ci === 'green' ? 1 : p.ci ? Math.max(.15, p.checks && p.checks.all ? .9 * p.checks.ok / p.checks.all : .5) : 0,
+    merge: merged ? 1 : 0, deploy: {done: 1, run: .5, bad: .5}[p.deploy] || 0
+  };
+  const tone = {
+    code: has('failed') ? 'bad' : 'now', review: has('fix') ? 'fix' : 'rev', ci: p.ci === 'red' ? 'bad' : 'rev',
+    merge: '', deploy: p.deploy === 'bad' ? 'bad' : 'rev'
+  };
+  const ids = Object.keys(STEP).filter(id => id !== 'deploy' || p.deploy !== 'none');
+  const all = ids.reduce((s, id) => s + STEP[id], 0);
+  return {v, tone, ids, T, share: ids.reduce((s, id) => s + STEP[id] * v[id], 0) / all};
+}
+// What a stage of the run has come to, when the work goes out in several pull requests at their own pace.
+const OF_STAGE = {build: ['code'], check: ['review'], ship: ['ci', 'merge', 'deploy']};
+
 // ── how far, how long ────────────────────────────────────────────────────────
 function progress(S) {
   const T = S.tasks, spent = T.filter(t => t.status === 'done').map(t => active(t.from, t.to) / 60000).sort((a, b) => a - b);
@@ -283,17 +325,20 @@ function progress(S) {
     .map(a => chain(T.find(x => x.id === a), [...seen, t.id])));
   // Agents work side by side, one author goes task by task.
   const buildLeft = !T.length ? MINUTES.build : S.size === 'big' ? Math.max(...T.map(t => chain(t))) : T.reduce((s, t) => s + leftIn(t), 0);
+  const PR = S.prs.map(p => steps(S, p, taskShare)), loose = T.filter(t => !S.prs.some(p => p.tasks.includes(t.id)));
+  const part = id => PR.length > 1 ? mean([...PR.map(p => mean(OF_STAGE[id].filter(x => p.ids.includes(x)).map(x => p.v[x]))),
+    ...loose.map(t => id === 'build' ? taskShare(t) : t.status === 'done' ? 1 : 0)]) : null;
   let got = 0, all = 0, left = 0;
   STAGES.forEach(id => {
     const st = S.stages[id];
     if (st.status === 'skip' || (id === 'plan' && st.status === 'wait' && S.size !== 'big')) return;
-    const share = st.status === 'done' ? 1 : st.status === 'wait' ? 0
+    const share = PR.length > 1 && OF_STAGE[id] ? part(id) : st.status === 'done' ? 1 : st.status === 'wait' ? 0
       : id === 'build' ? (T.length ? T.reduce((s, t) => s + taskShare(t), 0) / T.length : 0)
       : Math.min(.9, active(st.from) / 60000 / MINUTES[id]);
     all += WEIGHT[id]; got += WEIGHT[id] * share;
     left += share === 1 ? 0 : id === 'build' ? buildLeft : MINUTES[id] * (1 - share);
   });
-  return {percent: S.finishedAt ? 100 : Math.min(99, Math.round(100 * got / all)), left: T.length ? left : null};
+  return {percent: S.finishedAt ? 100 : Math.min(99, Math.round(100 * got / all)), left: T.length ? left : null, PR, part};
 }
 const leftText = m => m < 45 ? `ещё ${Math.max(1, Math.round(m * .75))}–${Math.max(2, Math.round(m * 1.4))} мин`
   : `ещё около ${(Math.round(m / 30) / 2).toLocaleString('ru-RU')} ч`;
@@ -323,18 +368,20 @@ function hero(S, P) {
     hint = `<span class="hint">${ic('msg', 'm')}Ответь в чате, дальше пойду сам</span>`;
     sub = `жду <span data-since="${S.waiting.since}"></span>, часы стоят`;
   } else {
-    state = `<span class="live"></span>${at ? NAME[at] : 'Начинаю'}`;
+    state = `<span class="live"></span>${at ? NAME[at] : 'Начинаю'}${S.busy ? ` · в работе ${S.busy} ${plural(S.busy, 'агент', 'агента', 'агентов')}` : ''}`;
     const going = T.filter(t => ['now', 'review', 'fix'].includes(t.status));
-    h2 = at === 'build' && going.length ? (going.length > 2 ? `Идут ${going.length} ${plural(going.length, 'часть', 'части', 'частей')} сразу` : going.map(t => esc(t.title)).join(', ')) : at ? DOING[at] : 'Открываю работу';
+    h2 = S.prs.length > 1 ? `Выпущено ${S.prs.filter(p => p.deploy === 'none' ? p.merge === 'done' : p.deploy === 'done').length} из ${S.prs.length}` : at === 'build' && going.length ? (going.length > 2 ? `Идут ${going.length} ${plural(going.length, 'часть', 'части', 'частей')} сразу` : going.map(t => esc(t.title)).join(', ')) : at ? DOING[at] : 'Открываю работу';
     lead = esc(S.now || '');
-    sub = P.left == null ? `<span data-from="${S.startedAt}"></span> в работе` : leftText(P.left);
+    // Several releases wait on CI, on each other and on the machine: no estimate of theirs held true.
+    sub = P.left == null || S.prs.length > 1 ? `<span data-from="${S.startedAt}"></span> в работе` : leftText(P.left);
   }
   const track = STAGES.map(id => {
-    const st = S.stages[id], now = st.status === 'now';
-    const width = now ? (id === 'build' && T.length ? Math.max(8, 100 * T.filter(t => t.status === 'done').length / T.length) : 50) : 100;
+    const part = OF_STAGE[id] && !S.finishedAt ? P.part(id) : null;
+    const st = part == null ? S.stages[id] : {...S.stages[id], status: part >= 1 ? 'done' : part > 0 ? 'now' : 'wait'}, now = st.status === 'now';
+    const width = now ? part != null ? Math.max(8, 100 * part) : (id === 'build' && T.length ? Math.max(8, 100 * T.filter(t => t.status === 'done').length / T.length) : 50) : 100;
     return `<div class="${{done: 's-done', now: 's-now', skip: 's-skip'}[st.status] || 's-pend'}"><div class="seg">${
       st.status === 'done' || now ? `<i class="${now ? 'stripes' : ''}" style="width:${width}%"></i>` : ''}</div><span class="s-name">${NAME[id]}</span><span class="s-time">${
-      now && S.waiting ? 'жду ответа' : st.from && st.status !== 'skip' ? timer(st.from, st.to) : st.status === 'skip' || (id === 'plan' && S.size !== 'big') ? 'не нужен' : 'впереди'}</span></div>`;
+      now && S.waiting ? 'жду ответа' : now && part != null ? Math.round(100 * part) + '%' : st.from && st.status !== 'skip' ? timer(st.from, st.to) : st.status === 'skip' || (id === 'plan' && S.size !== 'big') ? 'не нужен' : 'впереди'}</span></div>`;
   }).join('');
   return `<section class="hero ${cls}" aria-live="polite"><div class="hero-top"><div class="hero-main"><div class="state">${state}</div><h2>${h2}</h2>${
     lead ? `<p class="lead">${lead}</p>` : ''}${hint}</div><div class="big"><b>${P.percent}<small>%</small></b><span>${sub}</span></div></div>
@@ -358,9 +405,11 @@ function choice(S) {
 const KIND = {done: ['f-done', 'check', 'готово'], now: ['f-now stripes', 'pen', 'пишу'], review: ['f-rev', 'clock', 'проверка'],
   fix: ['f-fix', 'rotate', 'правлю'], failed: ['f-bad', 'x', 'не вышло'], wait: ['f-wait', 'hourglass', 'ждёт']};
 function build(S) {
-  const T = S.tasks, done = T.filter(t => t.status === 'done').length;
+  // One part in each pull request: the releases above say it all.
+  const T = S.prs.length && S.prs.every(p => p.tasks.length === 1) ? S.tasks.filter(t => !S.prs.some(p => p.tasks.includes(t.id))) : S.tasks;
+  const done = T.filter(t => t.status === 'done').length;
   return card('Ход работы', `${done} из ${T.length}`, T.map(t => {
-    const [bar, icon, label] = KIND[t.status], wait = t.after.filter(a => T.find(x => x.id === a).status !== 'done');
+    const [bar, icon, label] = KIND[t.status], wait = t.after.filter(a => S.tasks.find(x => x.id === a).status !== 'done');
     return `<div class="tl"><span class="tl-id${t.status === 'wait' ? '' : ' on'}">${esc(t.id)}</span><div class="bar ${bar}" title="${esc(t.title)}"><span class="nm">${esc(t.title)}</span>
       <span class="chipin">${ic(icon, 'xs')}<span class="lbl">${t.status === 'wait' && wait.length ? 'после ' + wait.join(', ') : label}</span></span></div>
       <span class="tl-time">${t.from ? timer(t.from, t.to) : ''}</span>${t.note && t.status !== 'done' ? `<div class="tl-note ${t.status === 'failed' ? 'bad' : 'fix'}"><span>${esc(t.note)}</span></div>` : ''}</div>`;
@@ -390,14 +439,34 @@ function checks(S) {
   return card('Проверки', '', rows.join(''));
 }
 
-function ship(S) {
-  const H = S.ship, rows = [];
-  const url = /^https:\/\//.test(H.pr) ? H.pr : null, n = (H.pr || '').match(/\d+$/);
-  if (H.pr) rows.push(row('rocket', 'ok', url ? `<a href="${esc(url)}" target="_blank" rel="noreferrer">Pull request ${n ? '#' + n[0] : ''}</a>` : esc(H.pr), 'открыт'));
-  if (H.ci) rows.push(row({run: 'clock', green: 'check', red: 'x'}[H.ci], {run: 'rev', green: 'ok', red: 'bad'}[H.ci], 'Проверки GitHub', {run: 'идут', green: 'все зелёные', red: 'есть красные'}[H.ci]));
-  if (H.merge) rows.push(row(H.merge === 'done' ? 'check' : 'msg', H.merge === 'done' ? 'ok' : 'warn', 'Слияние', H.merge === 'done' ? 'влито' : 'жду твоего слова'));
-  if (H.deploy) rows.push(row({run: 'clock', done: 'check', bad: 'x'}[H.deploy], {run: 'rev', done: 'ok', bad: 'bad'}[H.deploy], 'Прод', {run: 'выкатывается', done: 'работает', bad: 'не выкатилось'}[H.deploy]));
-  return card('Выпуск', '', rows.join(''));
+function ship(S, P) {
+  const deploys = S.prs.some(p => p.deploy !== 'none'), out = p => p.deploy === 'none' ? p.merge === 'done' : p.deploy === 'done';
+  const link = p => { const n = (p.pr || '').match(/\d+$/); return !p.pr ? '' : /^https:\/\//.test(p.pr) ? `<a href="${esc(p.pr)}" target="_blank" rel="noreferrer">${n ? '#' + n[0] : 'PR'}</a>` : esc(p.pr); };
+  const note = (T, st) => { const t = T.find(x => x.status === st && x.note); return t ? ': ' + esc(t.note) : ''; };
+  // The one thing that holds it now, most pressing first.
+  const holds = (p, x) => p.merge === 'closed' ? ['bad', 'закрыт без слияния']
+    : p.deploy === 'bad' ? ['bad', 'не выкатилось']
+    : p.merge === 'done' ? ['rev', p.deploy === 'run' ? 'выкатывается' : 'влито, проверяю, что дошло']
+    : p.lost ? ['bad', 'GitHub не отвечает, показываю последнее']
+    : p.ci === 'red' ? ['bad', 'держит CI' + (p.checks && p.checks.bad.length ? ': упало ' + esc(p.checks.bad.slice(0, 3).join(', ')) : '')]
+    : x.T.some(t => t.status === 'failed') ? ['bad', 'не вышло' + note(x.T, 'failed')]
+    : p.merge === 'wait' ? ['now', 'жду твоего слова на слияние']
+    : x.T.some(t => t.status === 'fix') ? ['fix', 'правлю замечания' + note(x.T, 'fix')]
+    : x.T.some(t => t.status === 'review') ? ['rev', (x.T.some(t => t.checking) ? 'проверяет другой агент' : p.pr ? 'код готов, ждёт проверки' : 'код готов, дальше проверка') + (p.ci === 'run' ? ', CI идёт' : '')]
+    : p.ci === 'run' ? ['rev', 'CI идёт, красных нет'] : p.ci === 'green' ? ['rev', 'CI зелёный, дальше слияние']
+    : p.pr ? ['rev', 'открыт, жду запуска CI'] : x.v.code >= 1 ? ['rev', 'код готов, дальше PR'] : ['now', 'пишу' + note(x.T, 'now')];
+  const all = S.prs.map((p, i) => ({p, x: P.PR[i], h: holds(p, P.PR[i])})), going = all.filter(a => !out(a.p) && a.x.share > 0), rank = {bad: 0, now: 1, fix: 2, rev: 3};
+  going.sort((a, b) => (rank[a.h[0]] - rank[b.h[0]]) * (a.h[0] === 'bad' || b.h[0] === 'bad') || b.x.share - a.x.share);
+  const name = (p, id) => ({code: 'Код', review: 'Ревью', ci: 'CI' + (p.checks && p.checks.all && p.merge !== 'done' ? ` ${p.checks.ok}/${p.checks.all}` : ''),
+    merge: p.mergeAt ? `Влито ${hhmm(p.mergeAt)}` : 'Слияние', deploy: p.deployAt ? `Прод ${hhmm(p.deployAt)}` : 'Прод'}[id]);
+  const rows = going.map(({p, x, h}) => `<div class="pr"><div class="prt"><span>${esc(p.title)}</span><b>${Math.round(100 * x.share)}%</b></div>
+    <div class="steps${x.ids.length < 5 ? ' nodep' : ''}">${x.ids.map(id => `<div class="${x.v[id] > 0 && x.v[id] < 1 ? x.tone[id] : ''}"><u>${x.v[id] ? `<i class="${x.v[id] < 1 && x.tone[id] !== 'bad' ? 'stripes' : ''}" style="width:${Math.round(100 * x.v[id])}%"></i>` : ''}</u>${name(p, id)}</div>`).join('')}</div>
+    <div class="prs">${p.pr ? link(p) + ' · ' : ''}<span class="tx-${h[0]}">${h[1]}</span></div></div>`);
+  const ready = all.filter(a => out(a.p)).map(({p}) => `<div class="prl"><span>${ic('check', 'xs')}${esc(p.title)}</span><span class="prs">${link(p)} · ${
+    p.deploy === 'none' ? 'влито' : 'на проде'} ${hhmm(p.deployAt || p.mergeAt)}</span></div>`);
+  const idle = all.filter(a => !out(a.p) && a.x.share === 0).map(a => esc(a.p.title));
+  if (idle.length) ready.push(`<div class="prl prs"><span>Ещё не начаты: ${idle.join('; ')}</span></div>`);
+  return card(all.length > 1 ? 'Выпуски' : 'Выпуск', all.length > 1 ? `${all.filter(a => out(a.p)).length} из ${all.length} ${deploys ? 'на проде' : 'влито'}` : '', rows.concat(ready).join(''));
 }
 
 const list = (title, items, cls) => card(title, '', items.length ? `<ul class="nl n0">${items.map(x => `<li>${esc(x)}</li>`).join('')}</ul>` : '', cls);
@@ -412,8 +481,8 @@ function feed(S) {
       done: ['check', 'f-done', `Готово ${ids(e)}`], fail: ['x', 'f-bad', `Не вышло ${ids(e)}${e.note ? ': ' + e.note : ''}`]}[e.act]),
     check: e => [{ok: 'check', bad: 'alert', start: 'clock'}[e.act], {ok: 'f-done', bad: 'f-now', start: ''}[e.act],
       {review: 'Ревью', accept: 'Приёмка', live: 'Живая проверка'}[e.id] + {ok: ': чисто', bad: ': есть замечания', start: ' началась'}[e.act].replace(e.id === 'review' ? 'началась' : '~', 'началось')],
-    ship: e => ['rocket', '', {pr: 'Открыт PR', ci: {run: 'Проверки GitHub идут', green: 'Проверки GitHub зелёные', red: 'Проверки GitHub красные'}[e.act],
-      merge: {wait: 'Жду слова на слияние', done: 'Влито'}[e.act], deploy: {run: 'Выкатывается', done: 'На проде', bad: 'Не выкатилось'}[e.act]}[e.id]],
+    ship: e => ['rocket', '', (S.prs.length > 1 && e.pr ? (S.prs.find(p => p.id === e.pr) || {title: 'Выпуск'}).title + ': ' : '') + {pr: 'Открыт PR', ci: {run: 'Проверки GitHub идут', green: 'Проверки GitHub зелёные', red: 'Проверки GitHub красные'}[e.act],
+      merge: {wait: 'Жду слова на слияние', done: 'Влито', closed: 'PR закрыт'}[e.act], deploy: {run: 'Выкатывается', done: 'На проде', bad: 'Не выкатилось', none: 'Без выкладки'}[e.act]}[e.id]],
     say: e => ['chev', '', e.note], ask: e => ['msg', 'f-now', `Спросил: ${e.note}`], answered: () => ['msg', '', 'Ты ответил'], finish: () => ['check', 'f-done', 'Готово']
   };
   return card('Лента', '', fold('feed', [...S.log].reverse().map(e => {
@@ -427,7 +496,7 @@ function render() {
   MARKS = [S.startedAt, ...S.beats].map(ms);
   WAITS = S.waits.map(w => w.map(ms)).concat(S.waiting ? [[ms(S.waiting.since), null]] : []);
   const need = list('Нужно от тебя', S.need, 'prep'), deciding = !S.chosen && S.variants.length;
-  const main = [deciding ? choice(S) : '', need, ship(S), build(S), words(S), deciding ? '' : choice(S)];
+  const main = [deciding ? choice(S) : '', need, ship(S, P), build(S), words(S), deciding ? '' : choice(S)];
   const side = [checks(S), list('Осталось на потом', S.left), feed(S)];
   document.getElementById('app').innerHTML = `<div class="title"><h1>${esc(S.title)}</h1></div>${hero(S, P)}
     <div class="cols"><div class="col">${main.join('')}</div><div class="col">${side.join('')}</div></div>`;
