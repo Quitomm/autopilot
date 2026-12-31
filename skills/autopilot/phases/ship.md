@@ -2,7 +2,7 @@
 
 Go exactly as far as the person asked and the project allows. The project's CLAUDE.md names its gates; each one here applies where it exists. Every pull request goes this way by itself, as soon as it is ready.
 
-1. Commit, bring in the fresh main branch, run the project's own gate before a push, push.
+1. Commit, bring in the fresh main branch, run the project's own gate before a push (not the full test suite, that is CI's), push.
 2. Open the PR and name it to the page: `ship P1 pr=<url>`. Its text: what changes for the user, before and after with evidence, what could go wrong on merge. From here the page takes CI and the merge from GitHub by itself.
 3. Watch CI with one background watcher that has a deadline. Red: read the log, fix all of it, push once.
 4. **Merging needs the person's word**, for this PR or given earlier for this work. Without it `ship P1 merge=wait`, `ask` with what the merge sets off, and end the turn.

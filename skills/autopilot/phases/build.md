@@ -2,6 +2,8 @@
 
 Work in a branch of its own worktree, cut from the fresh main branch; the person's checkout stays as it is. A new project has its first commit instead.
 
+The full test suite is CI's, for you as for the agents: on the person's computer run only the tests of what changed, after a merge of the parts and before a push too. A project without CI gets one full run, before the push.
+
 **Normal: you write.** `tasks` with two to five steps the person would recognise, then one after another: `task 01 start` … `task 01 done`, chained. New logic gets a test that fails without it. Run the tests of what you touched, and `tests 34/0`.
 
 **Big: builders write**, every part, the first one too. Yours is joining the parts, the live look and the person.
