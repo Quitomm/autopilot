@@ -2,6 +2,12 @@
 name: autopilot
 description: Takes a feature, a redesign, a hard bug or a whole new project from the wish to the release - studies the code, offers variants and ideas of its own, builds, checks the result against the person's words and ships, with a live progress page beside the chat. Use it whenever the person wants something built, added, reworked or thought through ("сделай фичу", "добавь", "переделай", "новый проект", "придумай, как лучше", "давай займёмся"), also when they only describe the wish. Not for a question, a review alone or a one-line fix.
 hooks:
+  PreToolUse:
+    - matcher: "Agent|SendMessage"
+      hooks:
+        - type: command
+          command: 'python "${CLAUDE_PLUGIN_ROOT}/tools/ap.py" hook || exit 0'
+          timeout: 10
   PostToolUse:
     - matcher: "Bash|PowerShell|Agent|SendMessage|mcp__ccd_turn__.*"
       hooks:
@@ -26,7 +32,7 @@ Several wishes in one message are several pieces of work under one page, each wi
 
 **Depth** is how much thinking comes before the choice: **quick** ("быстро", "просто сделай") takes the obvious way; **normal** weighs two or three variants; **deep** ("подумай хорошо", "как лучше") has agents study it from different sides first.
 
-A bug whose cause is unknown starts with `phases/bug.md`. Where the look of a screen is the point, read `phases/screen.md` before the choice.
+A bug whose cause is unknown starts with `phases/bug.md`. Where the look of a screen is the point, read `phases/screen.md` before the choice. Where good or bad is seen by eye and not by a test (a model, a picture, a text, what an AI answers), read `phases/eye.md` before the choice too.
 
 ## Phases
 
@@ -56,6 +62,16 @@ Much of it moves by itself: a part with its agent, when the agent's description 
 - Show it when it is easier seen: a screen, a flow, how things connect.
 - Settle the rest yourself and name it in the report. Stop only for something that cannot be undone, spends money or reaches other people, contradicts their words, or needs access you lack.
 - A background notice that changes nothing for them gets a line at most.
+
+## What the tool holds
+
+`ap.py` refuses these to you and stops the agent you send, because in long work the words alone were read and passed by. Its refusal says what to do next. Do not go around it with another number, another name or your own hands.
+
+- Big work: the core first. No other task begins before the person has seen it work.
+- The time set for that first showing is the end of building, not a wish. You show what there is.
+- Two rounds of fixes on a task. A third is the person's to give.
+
+Only their own words lift it, quoted as they wrote them.
 
 ## With agents
 

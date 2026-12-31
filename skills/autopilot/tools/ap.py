@@ -10,6 +10,9 @@
   ap.py idea "text" [--price "…"]      ap.py idea I1 [I2] yes|no|later
   ap.py tasks                     stdin: "01 | title | R1 R2 | after 02 03" per line; again: the new whole list, statuses stay
   ap.py task 01 [02] start|review|fix|done|fail [--note "…"]
+  ap.py first --hours 2 [--money "3 $"]     how long and for how much until the person sees the first task, the core, work
+  ap.py first shown --note "their words"    they saw it: the other tasks may begin; `first skip`: they want no showing
+  ap.py again 05 --note "their words"       they want more rounds of fixes on a task that has had its two
   ap.py tests 34/0
   ap.py check review|accept|live start|ok|bad [--note "…"]
   ap.py prs                       stdin: "P1 | title | 01 02" per line: the work cut into pull requests
@@ -27,6 +30,10 @@ By themselves: a task moves with the agent whose description begins with its num
 "02 accept: …"); CI and merges come from GitHub, and a merge closes the tasks and wishes of its pull request; `say`
 comes from update_plan and wrap_up; `answered` from the person's message; a pull request you open gets its strip, still
 without a name and tasks. A call of yours always stands over these.
+
+Held by the tool, for agents and calls alike: a third round of fixes on a task, any other task of a big work before the
+person has seen the core, and more building once the time for that is over. Only the person's own words lift it, and
+they are looked up in the chat.
 
 A run belongs to the session that opened it, so two sessions in one repository keep apart.
 Everything lives in .autopilot/ of the main checkout, which git does not see.
@@ -66,6 +73,12 @@ STOP_DELAY = 12
 QUIET_MIN, TURN_MIN = 20, 3
 NAMING, HELD_S = 120, 900
 COMPACTED, WORN = b'"subtype":"compact_boundary"', 2
+ROUNDS = 2                                           # of fixes on one task, then the person decides
+ANSWERED = re.compile(rb'"type": ?"assistant"')
+ASKED = re.compile(rb'"type": ?"user"')
+HANDED = re.compile(rb'"name": ?"SubagentHandback"')   # the call an agent may end with; only its result comes after
+ENDED = re.compile(rb'"stop_reason": ?"(?!tool_use)|' + HANDED.pattern)
+SENT_BACK = re.compile(rb'"origin": ?\{"kind": ?"coordinator"')
 
 
 def now():
@@ -97,7 +110,7 @@ A, EXCLUDE = home()
 
 def read(run):
     with open(os.path.join(A, run, "state.js"), encoding="utf-8") as f:
-        s = dict({"prs": [], "agents": {}, "busy": 0, "worn": {}}, **json.loads(f.read().split("=", 1)[1]))
+        s = dict({"prs": [], "agents": {}, "busy": 0, "worn": {}, "rounds": {}}, **json.loads(f.read().split("=", 1)[1]))
     if s["ship"] and not s["prs"]:                   # written before the page knew several pull requests
         s["prs"] = [dict(whole(s), **s["ship"])]
     return s
@@ -186,6 +199,93 @@ class Lock:
 
 def log(s, kind, **kw):
     s["log"].append(dict({"t": s["updatedAt"], "k": kind}, **{k: v for k, v in kw.items() if v}))
+
+
+# ── what only the person lifts ──────────────────────────────────────────────
+
+def transcripts(session, tail):
+    long = "\\\\?\\" if WIN else ""                    # Windows opens a path over 260 signs only when asked this way
+    return glob.glob(long + os.path.join(os.path.abspath(CONFIG), "projects", "*", (session or "-") + tail.replace("/", os.sep)))
+
+
+def core(s):
+    """The first task, while the person has not seen it work and the rest waits for that."""
+    f = s.get("first")                               # a run from before this rule has none
+    if f and not f["shown"] and (s["size"] == "big" or f["hours"]):
+        return next((k for k in s["tasks"] if k["id"] == f["task"]), None)
+
+
+def overtime(s):
+    """Hours over the time set for the first showing; the waiting for the person does not count."""
+    k = core(s)
+    if not k or not k.get("from") or not s["first"]["hours"]:
+        return 0
+    waits = s["waits"] + ([[s["waiting"]["since"], now()]] if s["waiting"] else [])
+    waited = sum(max(0, since(max(a, k["from"])) - since(b)) for a, b in waits)
+    return max(0, (since(k["from"]) - waited) / 3600 - s["first"]["hours"])
+
+
+def spent(k):
+    return k.get("fixes", 0) >= k.get("limit", ROUNDS)
+
+
+def barred(s, k):
+    """Why nobody may build on this task now, or None."""
+    first = core(s)
+    if first and k is not first:
+        return ("%s waits: the person has not seen the core work yet, task %s. Finish that one, show it to them as it runs "
+                "where it will live, `ask` what they think and end the turn. With their answer: `first shown --note \"their "
+                "words\"`." % (k["id"], first["id"]))
+    if first and not s["first"]["hours"]:
+        return ("%s is the core. Set first how long it may take until the person sees it work, and for how much money: "
+                "`first --hours 2 --money \"3 $\"`." % k["id"])
+    if first and overtime(s):
+        return ("The %g h until the first showing are over. Build no more: show the person what there is as it is, say what is "
+                "missing and why, `ask` how to go on and end the turn. With their answer: `first shown --note \"their words\"`, or "
+                "`first --hours N --note \"their words\"` for more time." % s["first"]["hours"])
+    if spent(k):
+        return ("%s has had %d rounds of fixes, and another one is not yours to start, under a new number neither. Bring the person "
+                "the result as it is, what is still wrong, and the choice: another approach, a smaller scope, or as it is. `ask` "
+                "and end the turn. With their answer: `again %s --note \"their words\"`, or `task %s done`."
+                % (k["id"], k["fixes"], k["id"], k["id"]))
+
+
+def by_person(s, quote, after=None):
+    """Did the person write these words, after that moment? None where there is no chat to look in."""
+    plain = lambda x: " ".join(re.findall(r"\w+", x.lower()))
+    want, found = plain(quote), None
+    for path in transcripts(s["session"], ".jsonl"):
+        found = found or False
+        with open(path, "rb") as f:
+            for row in f:
+                if not re.search(rb'"kind": ?"human"|"answers"', row):
+                    continue
+                try:
+                    d = json.loads(row)
+                    if after and since(d["timestamp"].replace("Z", "+00:00")) > since(after):
+                        continue
+                except (ValueError, KeyError):
+                    continue
+                at, said = d.get("attachment") or {}, []
+                if (d.get("origin") or at.get("origin") or {}).get("kind") == "human":
+                    said = [(d.get("message") or {}).get("content"), at.get("prompt")]
+                if isinstance(d.get("toolUseResult"), dict) and isinstance(d["toolUseResult"].get("answers"), dict):
+                    said += d["toolUseResult"]["answers"].values()
+                said = [y.get("text", "") if isinstance(y, dict) else y for x in said for y in (x if isinstance(x, list) else [x])]
+                if want and any(" %s " % want in " %s " % plain(x) for x in said if isinstance(x, str)):
+                    return True
+    return found
+
+
+def their_word(s, opt, after=None):
+    if not opt.get("note"):
+        die("this needs --note with the person's own words")
+    said = by_person(s, opt["note"], after)
+    if said is False:
+        die("the person did not write \"%s\"%s. `ask`, end the turn, and quote their answer word for word."
+            % (opt["note"], " since " + after[11:16] if after else ""))
+    if said is None:
+        print("! no chat of this session to look in, taken on your word")
 
 
 # ── server ──────────────────────────────────────────────────────────────────
@@ -299,7 +399,7 @@ def c_init(args, opt):
             "startedAt": t, "updatedAt": t, "finishedAt": None, "result": None, "asIs": None,
             "stages": {x: {"status": "wait"} for x in STAGES}, "now": None, "waiting": None, "waits": [],
             "beats": [t], "words": [], "variants": [], "chosen": None, "ideas": [], "tasks": [], "tests": None,
-            "checks": {}, "ship": {}, "prs": [], "agents": {}, "busy": 0, "worn": {}, "need": [], "left": [], "log": [{"t": t, "k": "init"}]}
+            "first": {"task": None, "hours": None, "money": None, "shown": None}, "checks": {}, "ship": {}, "prs": [], "agents": {}, "busy": 0, "worn": {}, "rounds": {}, "need": [], "left": [], "log": [{"t": t, "k": "init"}]}
 
 
 def c_words(s, args, opt):
@@ -379,6 +479,11 @@ def c_tasks(s, args, opt):
                           words=re.findall(r"R\d+", c[2]), after=re.findall(r"\w*\d\w*", c[3])))
     pick(s["words"], [w for t in fresh for w in t["words"]] or ["—"], "word")
     pick(fresh, [a for t in fresh for a in t["after"]] or [fresh[0]["id"]], "task")
+    f = s.get("first")
+    if f and not f["shown"] and not any(t["id"] == f["task"] and t.get("from") for t in fresh):
+        f["task"] = fresh[0]["id"]
+        if s["size"] == "big" and fresh[0]["after"]:
+            die("the first line is the core and stands on no other task: the riskiest part of the wish, end to end, on one example")
     s["tasks"] = fresh
     lost = [w["id"] for w in s["words"] if w["status"] == "open" and not any(w["id"] in t["words"] for t in fresh)]
     if lost:
@@ -388,17 +493,49 @@ def c_tasks(s, args, opt):
 
 def c_task(s, args, opt):
     ids, act = split_ids(args, TASK, "task 01 [02] " + "|".join(TASK))
-    t = s["updatedAt"]
-    for k in pick(s["tasks"], ids, "task"):
+    t, its = s["updatedAt"], pick(s["tasks"], ids, "task")
+    fixing = lambda k: act == "fix" and not (k.get("agent") and k["status"] == "fix")   # its agent was counted already
+    for k in its:
+        if act in ("start", "fix") and (fixing(k) or k["status"] not in ("now", "fix")) and barred(s, k):
+            die(barred(s, k))
+    for k in its:
+        if fixing(k):
+            k.update(fixes=k.get("fixes", 0) + 1, fixedAt=t, told=True)
         k["status"] = TASK[act]
         k.setdefault("from", t)
         k.pop("to", None)
         k["note"] = opt.get("note")
         if act in ("done", "fail"):
             k["to"] = t
-        if act == "fix":
-            k["fixes"] = k.get("fixes", 0) + 1
     log(s, "task", ids=ids, act=act, note=opt.get("note"))
+
+
+def c_again(s, args, opt):
+    for k in pick(s["tasks"], args, "task"):
+        if not spent(k):
+            die("%s has rounds left: %d of %d" % (k["id"], k.get("fixes", 0), k.get("limit", ROUNDS)))
+        their_word(s, opt, k.get("fixedAt"))
+        k["limit"] = k["fixes"] + ROUNDS
+    log(s, "answered", note=opt["note"])
+
+
+def c_first(s, args, opt):
+    f, k = s.setdefault("first", {"task": None, "hours": None, "money": None, "shown": None}), core(s)
+    if args == ["skip"]:
+        their_word(s, opt)
+        f.update(shown=s["updatedAt"], note=opt["note"])
+    elif args == ["shown"]:
+        if not k or not k.get("from"):
+            die("nothing is built yet that they could have seen")
+        their_word(s, opt, k["from"])
+        f.update(shown=s["updatedAt"], note=opt["note"])
+    elif not args and re.fullmatch(r"\d+(\.\d+)?", opt.get("hours", "")) and float(opt["hours"]):
+        if f["hours"] and k and k.get("from"):
+            their_word(s, opt, k["from"])            # the time is running: more of it is theirs to give
+        f.update(task=f["task"] or (s["tasks"][0]["id"] if s["tasks"] else None),
+                 hours=float(opt["hours"]), money=opt.get("money", f["money"]))
+    else:
+        die('first --hours 2 [--money "3 $"] | first shown|skip --note "their words"')
 
 
 def c_tests(s, args, opt):
@@ -536,77 +673,104 @@ def look(url):
 
 
 def told(path):
-    """How an agent's own transcript ends: ("run" or "end", who set it going last)."""
+    """How an agent's own transcript ends: "run" or "end"."""
     with open(path, "rb") as f:
         f.seek(max(0, os.path.getsize(path) - 300000))
         rows = f.read().decode("utf-8", "replace").splitlines()
-    end = None
     for row in reversed(rows):
         try:
             d = json.loads(row)
         except ValueError:                           # the cut first line, or the last one half written
             continue
-        if d.get("type") not in ("user", "assistant"):
-            continue
-        if end is None:
-            end = "end" if d["type"] == "assistant" and d["message"].get("stop_reason") not in (None, "tool_use") else "run"
-        if d["type"] == "user" and d.get("origin"):
-            return end, d["origin"].get("kind")
-    return end or "run", None
+        if d.get("type") == "assistant":
+            return "end" if ENDED.search(row.encode()) else "run"
+        if d.get("type") == "user" and '"tool_result"' not in row:
+            return "run"
+    return "run"
+
+
+def whose(s, title):
+    """The tasks an agent's description begins with, and whether it only checks them."""
+    ids, role = [], ""
+    for word in re.findall(r"\w+", title):
+        if word not in [k["id"] for k in s["tasks"]]:
+            role = word
+            break
+        ids.append(word)
+    return ids, bool(re.match(CHECKER, role, re.I))
 
 
 def follow(s, seen):
     """The parts move with their agents: "02 build" at work, "02 build" ended, "02 review" at work."""
     t, start = now(), dt.datetime.fromisoformat(s["startedAt"]).timestamp()
     known, checked, busy, worn = s["agents"], set(), 0, {}
-    for meta in glob.glob(os.path.join(CONFIG, "projects", "*", s["session"] or "-", "subagents", "agent-*.meta.json")):
+    for meta in transcripts(s["session"], "/subagents/agent-*.meta.json"):
         path = meta[:-len(".meta.json")] + ".jsonl"
         try:
             size, at = os.path.getsize(path), os.path.getmtime(path)
             if at < start:
                 continue
-            was, *_, cut = seen.get(path, (0, 0))
+            was, *_, cut, back, ended = seen.get(path, (0, 0, 0, False))
             if was != size:
                 with open(path, "rb") as f:          # up to hundreds of megabytes: only what is new
                     f.seek(was)
-                    cut += sum(row.count(COMPACTED) for row in f)
+                    for row in f:
+                        if not row.endswith(b"\n"):  # half written
+                            break
+                        was += len(row)
+                        cut += row.count(COMPACTED)
+                        if ANSWERED.search(row):
+                            ended = "handed" if HANDED.search(row) else bool(ENDED.search(row))
+                        elif ASKED.search(row):
+                            if ended == "handed" and b'"tool_result"' in row:
+                                continue
+                            back += bool(ended and SENT_BACK.search(row))   # it was through, and got more to do
+                            ended = False
                 with open(meta, encoding="utf-8") as f:
-                    seen[path] = size, json.load(f).get("description") or "", told(path), cut
+                    seen[path] = was, json.load(f).get("description") or "", told(path), cut, back, ended
         except (OSError, ValueError):
             continue
-        _, title, (state, by), cut = seen[path]
+        _, title, state, cut, back, _ = seen[path]
         alive = state == "run" and time.time() - at < 1200
         busy += alive
         if alive and cut >= WORN:
             worn[os.path.basename(path)[6:-6]] = [title, cut]
-        ids, role = [], ""
-        for word in re.findall(r"\w+", title):
-            if word not in [k["id"] for k in s["tasks"]]:
-                role = word
-                break
-            ids.append(word)
+        ids, check = whose(s, title)
         if not ids:
             continue
-        check, name = re.match(CHECKER, role, re.I), os.path.basename(path)[6:-6]
+        name = os.path.basename(path)[6:-6]
+        new, more = name not in known, 0
+        if not check:
+            more, s["rounds"][name] = back - s["rounds"].get(name, 0 if new else back), back
+        for k in s["tasks"]:
+            if check or k["id"] not in ids or k["status"] == "done":
+                continue
+            k["agent"] = True
+            n = more + (new and k["status"] in ("review", "failed"))   # a fresh hand on what was built is a round too
+            if n and k.pop("told", None):
+                n -= 1                               # the lead has said so itself
+            if n:
+                k.update(status="fix", note=None, fixes=k.get("fixes", 0) + n, fixedAt=t)
+                k.pop("to", None)
+                s["log"].append({"t": t, "k": "task", "ids": [k["id"]], "act": "fix"})
         if check and alive:
             checked.update(ids)
-        if known.get(name) == state:
+        if known.get(name) == state and not more:
             continue
-        for step in (["run"] if name not in known and state == "end" else []) + [state]:
+        for step in (["run"] if new and state == "end" else []) + [state]:
             for k in s["tasks"]:
                 was = k["status"]
                 if k["id"] not in ids or was == "done":
                     continue
                 to = ("review" if step == "run" and was == "now" else was) if check else \
                     ("review" if was in ("now", "fix") else was) if step == "end" else \
-                    ("fix" if by == "coordinator" or k.get("fixes") else "now") if was == "review" else \
+                    ("fix" if k.get("fixes") else "now") if was == "review" else \
                     "now" if was in ("wait", "failed") else was
                 if to == was:
                     continue
                 k.update(status=to, note=None)
                 k.setdefault("from", t)
                 k.pop("to", None)
-                k["fixes"] = k.get("fixes", 0) + (to == "fix" and by == "coordinator")
                 s["log"].append({"t": t, "k": "task", "ids": [k["id"]], "act": "start" if to == "now" else to})
         known[name] = state
     for k in s["tasks"]:
@@ -626,7 +790,7 @@ def listen(s, seen):
     """What the lead tells the person and does in the chat, from its own transcript: its words, its question, the
     person's answer, a pull request it opened, a step that does not end."""
     floor = s.get("joinedAt", s["startedAt"])
-    for path in glob.glob(os.path.join(CONFIG, "projects", "*", (s["session"] or "-") + ".jsonl")):
+    for path in transcripts(s["session"], ".jsonl"):
         got = seen.setdefault((path, s["run"]), {"at": 0, "msg": None, "open": {}, "creates": set(), "made": []})
         with open(path, "rb") as f:                  # up to hundreds of megabytes: only what is new
             f.seek(got["at"])
@@ -773,8 +937,14 @@ def c_status(s, args, opt):
         print("chosen: " + s["variants"][s["chosen"]["n"] - 1]["name"])
     for kind in ("words", "ideas", "tasks"):
         for x in s[kind]:
-            print("  %s %s · %s%s" % (x["id"], x["status"], x.get("text") or x["title"],
-                                      " · " + x["note"] if x.get("note") else ""))
+            print("  %s %s · %s%s%s" % (x["id"], x["status"], x.get("text") or x["title"],
+                                        " · rounds of fixes: %d of %d" % (x["fixes"], x.get("limit", ROUNDS)) if x.get("fixes") else "",
+                                        " · " + x["note"] if x.get("note") else ""))
+    if core(s):
+        f = s["first"]
+        print("the person has not seen the core yet: task %s, %s, %s%s" % (
+            f["task"], "%g h" % f["hours"] if f["hours"] else "no time set", f["money"] or "no money named",
+            ", the time is over" if overtime(s) else ""))
     for p in s["prs"]:
         print("  %s %s · %s · %s" % (p["id"], " ".join("%s=%s" % (k, p[k]) for k in ("ci", "merge", "deploy", "pr")
                                                      if p.get(k)) or "not open", p["title"], " ".join(p["tasks"])))
@@ -787,6 +957,20 @@ def c_status(s, args, opt):
 COMMANDS = {k[2:]: v for k, v in globals().items() if k.startswith("c_") and k != "c_init"}
 
 
+def refused(s, call):
+    """Why the lead may not send this agent to work, or None. One that is still at work can be spoken to."""
+    said = call.get("tool_input") or {}
+    title = said.get("description") or ""
+    if call["tool_name"] == "SendMessage":
+        metas = transcripts(s["session"], "/subagents/agent-%s.meta.json" % glob.escape(str(said.get("to"))))
+        if not metas or told(metas[0][:-len(".meta.json")] + ".jsonl") != "end":
+            return
+        with open(metas[0], encoding="utf-8") as f:
+            title = json.load(f).get("description") or ""
+    ids, check = whose(s, title)
+    return None if check else next(filter(None, (barred(s, k) for k in s["tasks"] if k["id"] in ids)), None)
+
+
 def hook():
     """Told by the app of a tool call of the lead. Speaks to the lead: a page it has left alone for long, sooner at the
     end or the start of a turn, and an agent that has forgotten its beginning, each time it does."""
@@ -796,6 +980,10 @@ def hook():
         return
     keep_watch()
     s = mine[0]
+    if call["hook_event_name"] == "PreToolUse":
+        why = refused(s, call)
+        return why and print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny",
+                                                                "permissionDecisionReason": "autopilot: " + why}}))
     mark = lambda name: os.path.join(A, s["run"], name)
     open(mark("hooked"), "w").close()
 
@@ -809,6 +997,11 @@ def hook():
             replace(mark("worn"), json.dumps({**heard, **{name: n for name, (_, n) in s["worn"].items()}}))
             return tell("Agents whose context has been summarized: %s. They no longer know their beginning. Give them nothing "
                         "more: let each commit what works and write down what is open, and a fresh agent take the rest." % ", ".join(fresh))
+    if overtime(s) and not s["waiting"]:
+        path = mark("overtime")
+        if not os.path.exists(path) or time.time() - os.path.getmtime(path) > 60 * QUIET_MIN:
+            open(path, "w").close()
+            return tell(barred(s, core(s)))
     turn = call.get("tool_name", "").startswith("mcp__ccd_turn__")
     last = s.get("calledAt", s["updatedAt"])
     told_ago = time.time() - os.path.getmtime(mark("reminded")) if os.path.exists(mark("reminded")) else 1e9
@@ -829,7 +1022,7 @@ def main():
     args, opt, argv = [], {}, sys.argv[1:]
     while argv:
         a = argv.pop(0)
-        if a.startswith("--") and a[2:] in ("slug", "title", "size", "depth", "note", "price", "result", "as-is"):
+        if a.startswith("--") and a[2:] in ("slug", "title", "size", "depth", "note", "price", "result", "as-is", "hours", "money"):
             opt[a[2:]] = argv.pop(0) if argv else die(a + " needs a value")
         else:
             args.append(a)

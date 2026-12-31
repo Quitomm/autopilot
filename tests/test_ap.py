@@ -329,6 +329,156 @@ class Run(unittest.TestCase):
         status = subprocess.run(git + ["status", "--porcelain"], capture_output=True, text=True).stdout
         self.assertNotIn(".autopilot", status)
 
+    def chat(self, *said, session="one", minute=0, **kw):
+        """The person's words in the chat of a session."""
+        root = pathlib.Path(self.dir, "projects", "p")
+        root.mkdir(parents=True, exist_ok=True)
+        with open(root / (session + ".jsonl"), "a", encoding="utf-8") as f:
+            for text in said:
+                t = dt.datetime.now(dt.timezone.utc) + dt.timedelta(minutes=minute)
+                row = {"type": "user", "timestamp": t.isoformat().replace("+00:00", "Z"), "message": {"content": text}}
+                f.write(json.dumps(dict(row, **(kw or {"origin": {"kind": "human"}})), ensure_ascii=False) + "\n")
+
+    def change(self, **kw):
+        path = next(pathlib.Path(self.dir, ".autopilot").glob("*-a")) / "state.js"
+        path.write_text("window.STATE=" + json.dumps(dict(self.state(), **kw)), "utf-8")
+
+    def hook(self, tool, event="PreToolUse", **said):
+        out = self.ap("hook", text=json.dumps({"session_id": "one", "hook_event_name": event, "tool_name": tool, "tool_input": said}))
+        return out and next(v for k, v in json.loads(out)["hookSpecificOutput"].items() if k in ("permissionDecisionReason", "additionalContext"))
+
+    def test_the_core_comes_first(self):
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.dir):
+            self.chat("сделай коллизию, окклюзию и лоды", minute=-5)
+            self.init("a", ok=True)
+            self.change(size="big")
+            self.ap("words", text="раз\nдва\n")
+            self.assertIn("stands on no other", self.ap("tasks", text="01 | а | R1 | after 02\n02 | б | R2 |\n", ok=False))
+            self.ap("tasks", text="01 | а | R1 |\n02 | б | R2 |\n")
+            self.assertIn("how long", self.hook("Agent", description="01 build: core"))
+            self.assertIn("how long", self.ap("task", "01", "start", ok=False))
+            self.ap("first", "--hours", "0", ok=False)
+            self.ap("first", "--hours", "2", "--money", "3 $")
+            self.assertEqual(self.hook("Agent", description="01 build: core"), "")
+            self.assertIn("nothing is built", self.ap("first", "shown", "--note", "хорошо", ok=False))
+            self.ap("task", "01", "start")
+            self.assertIn("02 waits", self.ap("task", "02", "start", ok=False))
+            self.assertIn("02 waits", self.hook("Agent", description="02 build: next"))
+            for free in ("02 review: plan", "Study the code"):
+                self.assertEqual(self.hook("Agent", description=free), "")
+            self.assertIn("2 h, 3 $", self.ap("status"))
+
+            s = self.state()                                  # three hours at work, one of them waiting: right at the end
+            ago = lambda h: (dt.datetime.now().astimezone() - dt.timedelta(hours=h)).replace(microsecond=0).isoformat()
+            s["tasks"][0]["from"] = ago(3)
+            self.change(tasks=s["tasks"], waits=[[ago(4), ago(1.9)]])
+            self.assertEqual(self.hook("Agent", description="01 build: more"), "")
+            self.change(waits=[[ago(2), ago(1.5)]])
+            self.assertIn("are over", self.hook("Agent", description="01 build: more"))
+            self.assertIn("are over", self.hook("Bash", event="PostToolUse"))
+            self.assertEqual(self.hook("Bash", event="PostToolUse"), "")   # not at every call
+            self.assertEqual(self.hook("Agent", description="01 accept: look"), "")
+            self.ap("first", "--hours", "9", ok=False)
+            self.assertIn("did not write", self.ap("first", "--hours", "9", "--note", "ещё час", ok=False))
+
+            self.change(tasks=[dict(s["tasks"][0], **{"from": ago(0.01)}), s["tasks"][1]], waits=[])
+            self.assertIn("did not write", self.ap("first", "shown", "--note", "сделай коллизию", ok=False))   # said before it
+            self.chat("отлично", origin={"kind": "task-notification"})
+            self.assertIn("did not write", self.ap("first", "shown", "--note", "отлично", ok=False))
+            self.chat("Да, уже отлично. Дальше!")
+            self.assertIn("did not write", self.ap("first", "shown", "--note", "лично", ok=False))
+            self.ap("first", "shown", "--note", "уже отлично, дальше")
+            self.assertEqual(self.hook("Agent", description="02 build: next"), "")
+            self.ap("task", "02", "start")
+
+    def test_no_showing_when_they_want_none(self):
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.dir):
+            self.chat("делай всё без показов", minute=-5)
+            self.init()
+            self.change(size="big")
+            self.ap("words", text="раз\n")
+            self.ap("tasks", text="01 | а | R1 |\n02 | б | R1 |\n")
+            self.ap("first", "skip", "--note", "без показов")
+            self.ap("task", "02", "start")
+
+    def test_a_third_round_of_fixes_is_the_persons(self):
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.dir):
+            self.init()
+            self.ap("words", text="раз\n")
+            self.ap("tasks", text="01 | а | R1 |\n02 | б | R1 |\n")
+            self.ap("task", "01", "start")
+            self.chat("чини сколько надо")
+            self.ap("task", "01", "fix")
+            self.ap("task", "01", "fix", "--note", "ещё")
+            for act in (["01", "fix"], ["02", "01", "fix"]):
+                self.assertIn("another one is not yours", self.ap("task", *act, ok=False))
+            self.assertEqual(self.state()["tasks"][1]["status"], "wait")
+            s = self.state()
+            s["tasks"][0]["fixedAt"] = (dt.datetime.now().astimezone() + dt.timedelta(minutes=1)).isoformat()
+            self.change(tasks=s["tasks"])
+            self.assertIn("did not write", self.ap("again", "01", "--note", "чини сколько надо", ok=False))
+            self.chat("answered", minute=2, toolUseResult={"answers": {"Как дальше?": "Другой подход"}})
+            self.assertIn("has rounds left", self.ap("again", "02", "--note", "другой подход", ok=False))
+            self.ap("again", "01", "--note", "другой подход")
+            self.ap("task", "01", "fix")
+            self.assertIn("rounds of fixes: 3 of 4", self.ap("status"))
+
+    def test_rounds_are_counted_from_the_agents(self):
+        with mock.patch.dict(os.environ, CLAUDE_CONFIG_DIR=self.dir):
+            self.init()
+            self.ap("words", text="раз\n")
+            self.ap("tasks", text="01 | а | R1 |\n02 | б | R1 |\n")
+            ap = self.module()
+            root = pathlib.Path("\\\\?\\" * (os.name == "nt") + self.dir, "projects", "p" * 200, "one", "subagents")
+            root.mkdir(parents=True)                          # over the 260 signs Windows opens without asking
+            seen, s = {}, ap.read(next(r["run"] for r in ap.runs()))
+
+            def agent(name, title, *rows):
+                (root / ("agent-%s.meta.json" % name)).write_text(json.dumps({"description": title}), "utf-8")
+                with open(root / ("agent-%s.jsonl" % name), "a", encoding="utf-8") as f:
+                    f.writelines(json.dumps(r) + "\n" for r in rows)
+                ap.follow(s, seen)
+                return s["tasks"][0]["status"], s["tasks"][0].get("fixes", 0)
+
+            ask, end = {"type": "user", "message": {}}, {"type": "assistant", "message": {"stop_reason": "end_turn"}}
+            step = {"type": "assistant", "message": {"stop_reason": "tool_use"}}
+            back, news = ({"type": "user", "origin": {"kind": k}, "message": {}} for k in ("coordinator", "task-notification"))
+            self.assertEqual(agent("a", "01 build", ask, step, end), ("review", 0))
+            self.assertEqual(agent("a", "01 build", news, step, end), ("review", 0))   # its own test run ended
+            self.assertEqual(agent("a", "01 build", back, step, end), ("review", 1))   # a whole round between two looks
+            self.assertEqual(ap.follow(s, {}), None)          # the watcher begins anew: nothing comes twice
+            self.assertEqual(s["tasks"][0]["fixes"], 1)
+            ap.save(s)
+            self.assertEqual(self.hook("SendMessage", to="a"), "")
+            s = ap.read(s["run"])
+            self.assertEqual(agent("b", "01 fix: a fresh hand", ask, step), ("fix", 2))
+            self.assertEqual(agent("c", "01 fix: beside it", ask, step), ("fix", 2))   # the same round
+            ap.save(s)
+            self.assertEqual(self.hook("SendMessage", to="b"), "")                     # at work: a word to it is no round
+            self.assertEqual(self.hook("SendMessage", to="nobody"), "")
+            agent("b", "01 fix: a fresh hand", end)
+            self.assertIn("2 rounds", self.hook("SendMessage", to="b"))
+            self.assertIn("2 rounds", self.hook("Agent", description="01 fix: third"))
+            self.assertEqual(self.hook("Agent", description="02 build: other"), "")
+
+            hand = {"type": "assistant", "message": {"stop_reason": "tool_use", "content": [{"type": "tool_use", "name": "SubagentHandback"}]}}
+            got = {"type": "user", "message": {"content": [{"type": "tool_result"}]}}
+            s["tasks"][0].update(fixes=0, status="now")       # an agent that ends by handing over its report
+            self.assertEqual(agent("e", "01 build", ask, step, got), ("now", 0))
+            self.assertEqual(agent("e", "01 build", hand, got), ("review", 0))
+            self.assertEqual(agent("e", "01 build", back, step, got), ("fix", 1))
+            self.assertEqual(agent("e", "01 build", hand, got), ("review", 1))
+
+            agent("d", "02 build", ask, step, end)            # the lead says it, then sends the agent: one round
+            ap.save(s)
+            self.ap("task", "02", "fix")
+            s = ap.read(s["run"])
+            agent("d", "02 build", back, step)
+            self.assertEqual((s["tasks"][1]["status"], s["tasks"][1]["fixes"]), ("fix", 1))
+            ap.save(s)
+            self.ap("task", "02", "fix", "--note", "что")     # and the other way round
+            self.assertEqual(self.state()["tasks"][1]["fixes"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
